@@ -11,6 +11,8 @@ pub mod git;
 pub mod guard;
 pub mod hook;
 pub mod lock;
+#[cfg(feature = "legacy-migrate")]
+pub mod migrate;
 pub mod ops;
 pub mod query;
 pub mod refs;

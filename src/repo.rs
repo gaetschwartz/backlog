@@ -1,5 +1,6 @@
 use camino::{Utf8Path, Utf8PathBuf};
 
+use crate::dir::ENTRY_EXTENSION;
 use crate::error::Error;
 use crate::git::{self, Git};
 
@@ -39,9 +40,9 @@ impl Repo {
 
     pub fn entry_rel(&self, id: &str) -> String {
         if self.rel.is_empty() {
-            format!("{id}.nuon")
+            format!("{id}.{ENTRY_EXTENSION}")
         } else {
-            format!("{}/{id}.nuon", self.rel)
+            format!("{}/{id}.{ENTRY_EXTENSION}", self.rel)
         }
     }
 }

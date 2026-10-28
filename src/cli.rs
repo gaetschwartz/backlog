@@ -52,6 +52,9 @@ pub enum Command {
     GcRefs(DryArgs),
     /// Recreate missing pin refs
     RepairRefs(DryArgs),
+    /// Convert a repository from the Nushell backlog-nu format
+    #[cfg(feature = "legacy-migrate")]
+    Migrate(crate::migrate::MigrateArgs),
     /// Hook entry points called by git and Claude Code
     #[command(subcommand, hide = true)]
     Hook(HookCommand),
@@ -525,6 +528,8 @@ pub async fn dispatch(command: &Command) -> Result<ExitCode, Error> {
         Command::Check(args) => run_check(args).await,
         Command::GcRefs(args) => run_gc_refs(args).await,
         Command::RepairRefs(args) => run_repair_refs(args).await,
+        #[cfg(feature = "legacy-migrate")]
+        Command::Migrate(args) => crate::migrate::run(args).await,
         Command::Hook(HookCommand::Pre) => run_hook_pre().await,
         Command::Hook(HookCommand::Post) => run_hook_post().await,
         Command::Hook(HookCommand::PreCommit { backlog_rel }) => {

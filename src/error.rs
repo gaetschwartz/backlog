@@ -28,7 +28,7 @@ pub enum Error {
     InvalidId { id: String },
     #[oopsie("unknown id {id}")]
     UnknownId { id: String },
-    #[oopsie("{id}.nuon is not a usable entry")]
+    #[oopsie("{id}.toml is not a usable entry")]
     NotUsable { id: String },
     #[oopsie("{id} is not an entry file")]
     NotAnEntryFile { id: String },
@@ -62,7 +62,7 @@ pub enum Error {
     CannotEdit { problems: Vec<String> },
     #[oopsie("cannot adopt {id}: the file is left untouched")]
     CannotAdopt { id: String, problems: Vec<String> },
-    #[oopsie("cannot parse {id}.nuon")]
+    #[oopsie("cannot parse {id}.toml")]
     EntryParse { id: String, source: toml::de::Error },
     #[oopsie("cannot write the entry")]
     EntryWrite { source: toml::ser::Error },
