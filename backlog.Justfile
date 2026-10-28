@@ -1,0 +1,51 @@
+set quiet
+
+# list entries
+[no-cd, positional-arguments]
+list *args:
+  backlog list "$@"
+
+# search note, location paths, id and area
+[no-cd, positional-arguments]
+search *args:
+  backlog search "$@"
+
+# show an entry with the cited lines at the pinned commit
+[no-cd, positional-arguments]
+show *args:
+  backlog show "$@"
+
+# create an entry
+[no-cd, positional-arguments]
+create *args:
+  backlog create "$@"
+
+# change an entry, or accept a hand edit with --adopt
+[no-cd, positional-arguments]
+edit *args:
+  backlog edit "$@"
+
+# remove entries
+[no-cd, positional-arguments]
+rm *args:
+  backlog rm "$@"
+
+# validate the backlog
+[no-cd, positional-arguments]
+check *args:
+  backlog check "$@"
+
+# recreate the missing pin refs of the entries in this checkout
+[no-cd, positional-arguments]
+repair-refs *args:
+  backlog repair-refs "$@"
+
+# delete pin refs that nothing names any more
+[no-cd, positional-arguments]
+gc-refs *args:
+  backlog gc-refs "$@"
+
+# convert a repository from the Nushell tool
+[no-cd, positional-arguments]
+migrate *args:
+  backlog migrate "$@"

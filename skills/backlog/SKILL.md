@@ -1,0 +1,103 @@
+---
+name: backlog
+description: Use the project backlog (the backlog command line). Use when you find a bug, data loss, stale doc or shortcut worth recording; before touching an area, to see what is already recorded; when work finishes an entry; or when a backlog check or hook reports a problem. The backlog lists outstanding work only, one sealed file per entry.
+---
+<!-- managed by backlog init -->
+
+# Backlog
+
+`backlog/` lists outstanding work only: one sealed `<id>.toml` file per entry. Every entry cites code locations and pins
+the commit it was written against. Run every operation through the `backlog` command; never edit, move or delete an
+entry file yourself.
+
+## Invoking it
+
+Run `backlog <command>` from anywhere inside the repository. The backlog directory is the first `backlog/` directory
+holding a `.config.toml` found upward from the current directory, or `$BACKLOG_PATH` when set.
+
+- `backlog: command not found`: the binary is not installed. Tell the user; do not work around it by editing entry
+  files. The install line is `curl -fsSL https://raw.githubusercontent.com/gaetschwartz/backlog/develop/install.sh | sh`.
+- `this repository requires backlog X or later`: the binary is too old. Run `backlog self update` (it needs no root and
+  replaces only the binary), or tell the user to.
+
+## When to use it
+
+- **Before touching an area:** `backlog search <text>` (matches note, location paths, id and area) and
+  `backlog list --path <dir>` (matches structured location paths only, so it misses an entry that names a path in its
+  note alone). Read an entry with `backlog show <id>`.
+- **You find a defect:** record it at once with `create`. See "What you may add".
+- **You finish work an entry describes:** `backlog rm <id>` the moment it is genuinely done.
+- **A check or hook message mentions the backlog:** see "Recovering".
+
+## Commands
+
+```
+backlog create --area A --priority N [--blocked-by IDS] "note" path[:start[-end]]...
+backlog edit ID [--area A] [--priority N] [--note TEXT] [--blocked-by IDS] [LOCATION...]
+backlog list [-n N] [-s FIELDS] [--priority 1,2] [--area a,b] [--commit SHA] [--since D] [--until D] [--path TEXT] [-r]
+backlog search QUERY [--regex] [same flags as list]
+backlog show ID [-A N] [-B N] [-C N] [-r]
+backlog rm ID...
+backlog check [--staged] [-r]
+backlog repair-refs [--dry]
+backlog gc-refs [--dry]
+```
+
+- A note or query that starts with a dash goes after a double dash: `backlog create --area ui --priority 2 -- "- note" README.md`.
+- `create` prints the new id. At least one location is required. A location is `path[:start[-end]]` relative to the
+  repository root; `create` refuses a missing path, a range past the end of the file at `HEAD`, and line numbers on a file
+  with uncommitted changes (cite the bare path, or commit first).
+- `edit` changes only the fields given; locations given as arguments replace the whole list and re-pin the entry to
+  `HEAD`. `--blocked-by ""` clears the list.
+- `list` and `search` sort with `-s` (`priority`, `added`, `area`, `id`; a `-` prefix reverses; default `priority,added`).
+  `-r` prints JSON for filtering: `backlog list -r | jq '.[] | select(.priority == 1)'`.
+- The valid areas are listed in `backlog/.config.toml` (`areas`). `--priority` is an integer from 1 (highest) to 5.
+- `backlog self update`, `backlog init` and `backlog migrate` change the installation or the repository setup; run them
+  only when the user asks.
+
+## What you may add
+
+- **A found issue: add it yourself, without asking.** A bug, a data loss, a stale doc, a shortcut worth revisiting,
+  something wrong or broken today. Add it the moment you find it; never leave it only in the conversation.
+- **A design decision, a future idea, a potential feature, an improvement nobody reported as a defect: never add it on
+  your own.** Ask the user, and add it only on a yes. When unsure which kind it is, ask.
+
+Priority: 1 data loss, a security hole or a wrong result in production; 2 a silent failure or wrong behaviour a user can
+hit; 3 a robustness gap or a latent bug; 4 performance or maintainability; 5 polish.
+
+Write one entry per problem. The note says what is wrong and what it costs. Cite the lines that show it.
+
+## Keeping entries true
+
+- **Delete an entry outright the moment it is done** (`backlog rm <id>`). Do not tick it, strike it through or move it
+  to a resolved section: git history records what was fixed, the backlog records what is not.
+- Delete an entry that turns out to be wrong or no longer true, and say so in your report.
+- Rewrite an entry that is only partly fixed so it describes just what remains (`backlog edit <id> --note "..."`).
+  Passing locations replaces the whole list.
+- Commit the entry changes with the work that caused them.
+
+## Never
+
+- Create, edit, move or delete a file under `backlog/` by hand, with any tool. A hook denies the edit tools and a
+  pre-commit hook rejects a broken entry.
+- Read, copy or recompute a seal.
+- Run `backlog edit <id> --adopt` unless the user asks. It re-accepts a file the user edited by hand.
+
+## Recovering
+
+`backlog check` lists errors and warnings; `-r` prints them as JSON. A hook message with the same text is advisory:
+it never blocks a command, and the command line keeps working.
+
+| Message | Meaning and fix |
+|---|---|
+| `seal: does not match` | The entry file was changed outside the tool. `git restore <file>`, then redo the change with `backlog create` or `edit`. Never adopt unless the user asks. |
+| `the entry file ... is missing but this branch tracks it` | The file was deleted by hand while its pin refs still exist. `git restore <file>`. |
+| `this checkout deletes entry ... pin refs are kept` or `the staged change deletes entry ...` (warning) | A `backlog rm` removed an entry that another branch or worktree still pins. Nothing is wrong: commit the deletion. `backlog gc-refs` drops the refs later. |
+| `no pin ref ...` (warning) | A fresh clone or CI has no pin refs. `backlog repair-refs` recreates them for this checkout. |
+| `legacy pin ref` | The repository still has refs from the Nushell tool. Tell the user to run `backlog migrate` once. |
+| `not an entry file` or `symlink` | A stray or linked file sits in the backlog directory. Name it to the user instead of deleting it; the user decides. |
+| `location: ...` | A cited path or range no longer resolves at the pinned commit. Fix it with `backlog edit <id> <location>...`, or `rm` the entry if it is obsolete. |
+| a pre-commit rejection | `backlog check --staged` repeats it. Undo a wrong staged deletion or a hand edit with `git restore --staged --worktree <file>`; unstage all backlog changes with `git restore --staged backlog`. Then redo the change through the command line. |
+
+`backlog rm` prints `removed <id>`, and a notice when other branches still pin the entry. After a successful `rm` the
+entry is gone; do not repeat it.
