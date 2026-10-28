@@ -1,9 +1,8 @@
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 
 pub const ENV_PATH: &str = "BACKLOG_PATH";
-pub const ENV_PATH_LEGACY: &str = "BACKLOG_NU_PATH";
-pub const CONFIG_FILE: &str = ".config.nuon";
-pub const ENTRY_EXTENSION: &str = "nuon";
+pub const CONFIG_FILE: &str = ".config.toml";
+pub const ENTRY_EXTENSION: &str = "toml";
 pub const DEFAULT_DIR_NAME: &str = "backlog";
 
 pub fn lexical_normalize(path: &Utf8Path) -> Utf8PathBuf {
@@ -23,9 +22,7 @@ pub fn lexical_normalize(path: &Utf8Path) -> Utf8PathBuf {
 }
 
 pub fn configured_dir_from_env() -> Option<String> {
-    [ENV_PATH, ENV_PATH_LEGACY]
-        .iter()
-        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+    std::env::var(ENV_PATH).ok().filter(|value| !value.is_empty())
 }
 
 pub fn backlog_dir(base: &Utf8Path, configured: Option<&str>) -> Utf8PathBuf {
@@ -34,4 +31,17 @@ pub fn backlog_dir(base: &Utf8Path, configured: Option<&str>) -> Utf8PathBuf {
         Some(value) if Utf8Path::new(value).is_absolute() => lexical_normalize(Utf8Path::new(value)),
         Some(value) => lexical_normalize(&base.join(value)),
     }
+}
+
+pub fn locate_backlog_dir(cwd: &Utf8Path) -> Utf8PathBuf {
+    if let Some(configured) = configured_dir_from_env() {
+        return backlog_dir(cwd, Some(&configured));
+    }
+    for ancestor in cwd.ancestors() {
+        let candidate = ancestor.join(DEFAULT_DIR_NAME);
+        if candidate.join(CONFIG_FILE).is_file() {
+            return candidate;
+        }
+    }
+    cwd.join(DEFAULT_DIR_NAME)
 }

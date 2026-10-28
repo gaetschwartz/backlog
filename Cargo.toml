@@ -24,17 +24,23 @@ chrono = { version = "0.4.45", default-features = false, features = ["std", "clo
 clap = { version = "4.6.7", features = ["derive", "env", "wrap_help"] }
 dtparse = "2.0.1"
 getrandom = "0.3"
-jiff = "0.2.38"
-nu-protocol = { version = "0.116.1", default-features = false }
-nuon = { version = "0.116.1", default-features = false }
+jiff = { version = "0.2.38", features = ["serde"] }
+nu-protocol = { version = "0.116.1", default-features = false, optional = true }
+nuon = { version = "0.116.1", default-features = false, optional = true }
 oopsie = "0.1.1"
 regex = "1.13.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "process", "macros", "fs", "io-util", "sync", "time"] }
+toml = "1.1.8"
+toml_edit = "0.25.17"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[features]
+default = ["legacy-migrate"]
+legacy-migrate = ["dep:nuon", "dep:nu-protocol"]
 
 [dev-dependencies]
 tempfile = "3"

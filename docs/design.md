@@ -1,0 +1,66 @@
+# backlog design
+
+`backlog` is a single native binary that keeps a project backlog as one sealed TOML file per entry, with the commit
+each entry was written against pinned by a git ref so cited lines can be shown after the code has moved. It replaces
+the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit data migration).
+
+## Decisions
+
+- **Format: TOML, not NUON.** `backlog/<id>.toml` per entry, `backlog/.config.toml` for the config. TOML is parsed and
+  written by `toml` through serde into typed structs (`Entry`, `Config`); there is no dynamic value layer, so most of the
+  old per-field validation became the type system plus one `Entry::validate`. NUON was dropped from the normal path
+  because it needed the Nushell crate stack (nu-protocol, nu-parser, nu-engine: a large share of the build time and of the
+  binary) to read a 10-field record. The NUON reader survives only in `src/migrate.rs` behind the default-on cargo
+  feature `legacy-migrate`.
+- **Raw output is JSON** (`-r`): `list -r`, `search -r`, `show -r`, `check -r` print JSON on stdout. It is the format every
+  tool can read (`jq`, `nu from json`, scripts).
+- **Seal**: lowercase hex SHA-256 of the compact JSON of the entry without `seal`, fields in a fixed order
+  (`schema, id, added, added_at_commit, area, priority, locations, note, blocked_by`), `added` as RFC 3339 UTC. It
+  covers values, not file formatting, so reformatting or reordering keys keeps it valid and any value change breaks it.
+- **Time** is `jiff::Timestamp` (UTC, whole seconds when written); display converts to the system zone.
+- **Schema**: one schema, `schema = 1`. `locations` may be empty only for entries migrated from the legacy schema 1 (the
+  show output flags them); `create` and an edit that passes locations require at least one.
+- **Pin refs** keep the old naming: `refs/backlog/<id>/<added_at_commit>` points at the commit and keeps it alive.
+- **Locks**: `<git common dir>/backlog/locks/<id>.lock` (atomic `mkdir`, pid file, stale detection).
+- **Env**: `BACKLOG_PATH` selects the backlog directory; otherwise `backlog/` is searched upward from the cwd for the
+  first directory holding `.config.toml`, else `./backlog`.
+- **Version gate**: `.config.toml` may hold `min_version`; every command that reads the config refuses with an install
+  hint when the running binary is older. The hooks call `backlog` from `PATH`.
+- **Install record** in `.config.toml` under `[install]` (booleans: `git_hook`, `claude_hook`, `skill`, `justfile`).
+
+## Module layout
+
+`dir` (paths, env), `config` (typed `.config.toml`), `version`, `error` (oopsie enums; display is a short label, the
+reporter prints the cause chain and `help` lines), `entry` (types, validation, seal), `store` (read/write entries,
+atomic writes), `git` (tokio subprocess wrapper), `repo` (git root + backlog dir relative path), `lock`, `conc`
+(bounded concurrency), `refs` (pin ref maintenance: gc, repair, unpin), `resolve` (location resolution at a commit),
+`check`, `ops` (create, rm), `edit` (edit, adopt), `query` (filters, sort, time parsing, list rendering), `show`,
+`guard` + `hook` + `fingerprint` (Claude Code hooks), `init` (repository setup), `selfcmd` (`self install|update`),
+`migrate` (legacy NUON repositories), `cli` (clap), `report` (error rendering), `main`.
+
+## Subtle behaviours kept from the Nushell tool
+
+- `check` findings are sorted by level, place, message; exit 1 on any error; the orphan-ref logic (an entry that has
+  pin refs but no file is an error only when this branch tracks the file, a warning when another branch or worktree still
+  names the refs, i.e. an uncommitted `rm`).
+- `rm` keeps a pin ref while another local branch tip or worktree HEAD still names the commit in that entry's file.
+- `gc-refs` deletes refs nothing names; `repair-refs` recreates missing refs for entries in the tree or index.
+- `list`/`search` skip unreadable files with a stderr notice; `show` and `rm` fail naming the file.
+- `list` text: first line of the note, truncated at 100 bytes on a character boundary with an ellipsis.
+- `--since`/`--until`: a duration (`7day`, `2wk`) or a date parsed with `dtparse` (the parser Nushell uses for
+  `into datetime`); a bare `--until` date means the end of that local day.
+- `-n` must be non-negative; clap usage errors exit 1, as every failure of the old tool did.
+
+## Hooks
+
+- git: a POSIX `sh` shim in `<common git dir>/hooks/pre-commit` runs `backlog hook pre-commit <backlog dir>`; it fails
+  open (prints one line, exit 0) when `backlog` is not on `PATH`; a foreign hook is chained first.
+- Claude Code: `backlog hook pre` (denies edit tools and shell mutations on entry files) and `backlog hook post`
+  (advisory check after a change). Both are in `.claude/settings.json`, merged with serde_json.
+- the skill is written to `.claude/skills/backlog/SKILL.md` (embedded in the binary).
+
+## Release and install
+
+Release assets are raw binaries `backlog-<target triple>[.exe]` plus `SHA256SUMS`. `install.sh` (POSIX sh) downloads the
+asset for the platform, verifies it, and installs to `~/.local/bin`; `backlog self install [--dir D]` copies the running
+binary; `backlog self update` fetches the latest release and replaces the running binary after verifying the checksum.
