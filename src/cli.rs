@@ -52,6 +52,11 @@ pub enum Command {
     GcRefs(DryArgs),
     /// Recreate missing pin refs
     RepairRefs(DryArgs),
+    /// Set up this repository: config, hooks, skill
+    Init(crate::init::InitArgs),
+    /// Install or update the backlog binary itself
+    #[command(name = "self")]
+    SelfManage(crate::selfcmd::SelfArgs),
     /// Convert a repository from the Nushell backlog-nu format
     #[cfg(feature = "legacy-migrate")]
     Migrate(crate::migrate::MigrateArgs),
@@ -528,6 +533,12 @@ pub async fn dispatch(command: &Command) -> Result<ExitCode, Error> {
         Command::Check(args) => run_check(args).await,
         Command::GcRefs(args) => run_gc_refs(args).await,
         Command::RepairRefs(args) => run_repair_refs(args).await,
+        Command::Init(args) => crate::init::run(args.clone())
+            .await
+            .map(|()| ExitCode::SUCCESS),
+        Command::SelfManage(args) => crate::selfcmd::run(args.clone())
+            .await
+            .map(|()| ExitCode::SUCCESS),
         #[cfg(feature = "legacy-migrate")]
         Command::Migrate(args) => crate::migrate::run(args).await,
         Command::Hook(HookCommand::Pre) => run_hook_pre().await,
