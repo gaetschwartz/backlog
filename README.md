@@ -1,0 +1,456 @@
+# backlog
+
+A project backlog stored as one sealed [TOML](https://toml.io) file per entry, managed by a single native binary. Every
+entry cites code locations and pins the commit it was written against, so the cited lines can still be shown after the
+code has moved. Every entry carries a content seal, so a file that was changed by hand is caught by `check`.
+
+`backlog` replaces the Nushell tool `backlog-nu` (same commands and ideas, one binary, a new on-disk format and one
+explicit migration). It needs `git` at run time and nothing else.
+
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/gaetschwartz/backlog/develop/install.sh | sh
+backlog init            # inside a git repository
+```
+
+`install.sh` downloads the binary for your platform from the latest GitHub release, verifies it against the release's
+`SHA256SUMS`, and installs it to `~/.local/bin` (no root, no sudo). See "Installation" for the options.
+
+## Usage
+
+```
+backlog create --area ingest --priority 2 "note text" crates/mail/src/idle.rs:123-321 README.md
+backlog edit ID [--area A] [--priority N] [--note TEXT] [--blocked-by IDS] [LOCATION...]
+backlog edit ID --adopt
+backlog list [-n N] [-s FIELDS] [--priority 1,2] [--area a,b] [--commit SHA] [--since D] [--until D] [--path TEXT] [-r]
+backlog search QUERY [--regex] [same flags as list]
+backlog show ID [-A N] [-B N] [-C N] [-r]
+backlog rm ID...
+backlog check [--staged] [-r]
+backlog gc-refs [--dry]
+backlog repair-refs [--dry]
+backlog init [flags]
+backlog self install [--dir DIR] [--force]
+backlog self update [--check] [--version X.Y.Z]
+backlog migrate [--dry-run] [--remove-vendored]
+```
+
+A note or query that starts with a dash goes after a double dash: `backlog create --area ui --priority 2 -- "- note" README.md`.
+
+- **Locations** are `path[:start[-end]]`, relative to the repository root. The line spec is read from the text after the
+  last colon, and only when it is `digits` or `digits-digits`; otherwise the whole argument is the path. `create` refuses a
+  path that is missing at `HEAD`, a range beyond the end of the file at `HEAD`, and line numbers on a file with
+  uncommitted changes (the bare path is allowed).
+- **`edit`** changes the given fields. `--blocked-by ""` clears the list. Locations given as arguments replace the whole
+  list; they are validated like `create` and re-pin the entry to `HEAD` (`added_at_commit` becomes `HEAD` and a pin ref
+  for it is added beside the existing ones; `added` stays). Every edit re-validates and re-seals, and writes nothing when
+  validation fails.
+- **`edit --adopt`** is the only way to accept a file edited by hand. It is exclusive with every other option, reads the
+  file as it is on disk, runs the full validation (id equals file name, area in the config, locations resolve at the
+  pinned commit when that commit exists, `added_at_commit` is one of the id's pinned commits when the id has any pin ref),
+  and only then re-seals and rewrites the file in canonical formatting. On failure it prints every error and leaves the
+  file untouched. Agents must never run it unless the user asks.
+- **`list` and `search`** sort on a comma-separated field list (`priority`, `added`, `area`, `id`; default
+  `priority,added`). A `-` prefix reverses a field: `--sort=-added`. A null priority sorts last, and `id` is always the
+  final key, so the order is total. `--since` and `--until` take a date, a datetime or a duration (`7day`, `2wk`). A
+  bare date (`2026-10-05`) means the whole local day: `--since` starts at 00:00 and `--until` ends at 23:59:59.
+  `--path` is a substring of a location path (entries without locations never match); `--commit` is a prefix of
+  `added_at_commit`. Times display in local time.
+- **`-r` / `--raw`** prints the filtered, sorted and limited records (or the check findings) as JSON on stdout, nothing on
+  stderr: `backlog list -r | jq '.[] | select(.priority == 1)'`.
+- **`show`** prints each location with line numbers, the cited lines marked `>`, and `-A`/`-B`/`-C` lines of context
+  (default 3 each, clamped to the file), read from the pinned commit. It reports how many commits the pin is behind
+  `HEAD` and whether each file changed since. `show -r` prints the record with expanded `lines` (`n`, `text`, `cited`)
+  and the `ref` that was used.
+
+### check
+
+`check` exits non-zero on any error and validates:
+
+- the config (`.config.toml`, required, not sealed) and every entry;
+- the seal of every entry;
+- file name against id, id uniqueness, `blocked_by` targets, areas;
+- that the backlog directory holds only `<id>.toml` files and `.config.toml`: any other `*.toml` file (a hidden file, a
+  name that is not an id) is an error naming the file, and a symlinked entry is an error;
+- the pin ref `refs/backlog/<id>/<added_at_commit>`: an absent ref is only a warning (fresh clones and CI have none), and
+  further refs for the same id are normal (other branches carry files that name other commits). When the pinned commit is
+  reachable from a local branch, the warning ends with the fix, `backlog repair-refs`, and the equivalent `git update-ref` command;
+- that no legacy pin ref `refs/backlog/<id>` is left: each one is an error that says to run `backlog migrate`;
+- every location at the pinned commit: an error when the commit exists and the path or range does not resolve, a warning
+  when the commit object is absent.
+
+**Orphan refs.** `refs/backlog/*` is shared by every worktree of a repository, so an id that has pin refs but no entry file
+in the current checkout is an error only when `<backlog dir>/<id>.toml` is tracked at `HEAD` or present in the index (the file
+existed on this branch and was deleted or is missing; the message says to `git restore` it). Refs of an entry that
+this branch never had belong to another branch or worktree and are ignored.
+
+The exception is the state `rm` leaves behind: when every remaining ref of the id is still named by another local branch
+tip or another worktree's HEAD (the very condition under which `rm` keeps a ref), the missing file is a deliberate,
+not yet committed deletion. `check` and `check --staged` then report a warning that says to commit the deletion, not an
+error, so the removal can be committed. A missing file whose refs nothing else names stays an error.
+
+`check --staged` validates the version of each entry in the git index instead of the working tree. It fails on a staged
+deletion of an entry whose pin refs still exist and that no other branch or worktree names (restore it with
+`git restore --staged --worktree <file>`, or delete the entry with `backlog rm`), and on a staged stray or symlinked
+file. In this mode only a staged deletion makes a ref an orphan.
+
+`list`, `search` and `create` skip files that are not usable entries and say so on stderr (`skipped N file(s) ...`);
+`show` and `rm` fail with a message naming the file. `check` is where such files are reported as errors.
+
+## Storage
+
+The backlog directory holds `<id>.toml` per entry and `.config.toml`.
+
+`.config.toml` (not sealed; comments are kept when `backlog init` updates it):
+
+```toml
+areas = ["ingest", "pipeline", "ui"]
+min_version = "0.1.0"
+
+[install]
+git_hook = true
+claude_hook = true
+skill = true
+justfile = true
+```
+
+`min_version` is the version gate: every command that reads the config refuses to run when the binary is older, and says
+to run `backlog self update`. `[install]` records what `backlog init` set up, and becomes its defaults on the next run.
+
+### Entry (schema 1)
+
+```toml
+schema = 1
+id = "a1b2c3"
+added = "2026-10-08T08:00:00Z"
+added_at_commit = "<full sha of HEAD at creation>"
+area = "ingest"
+priority = 2
+note = "..."
+blocked_by = []
+seal = "<64 hex digits>"
+
+[[locations]]
+path = "crates/mail/src/idle.rs"
+start = 123
+end = 321
+
+[[locations]]
+path = "README.md"
+```
+
+`id` is six lowercase hex digits for new entries and equals the file stem. Migrated ids may also use other letters,
+digits, `_` and `-`; every id matches `^[A-Za-z0-9_][A-Za-z0-9_-]*$`, so an id can never name a path outside the backlog
+directory or a hidden file. `priority` is an integer from 1 (highest) to 5. `create` and an `edit` that passes locations
+require at least one location; `end` needs `start`, and `start <= end`. Entries migrated from the oldest Nushell schema may
+have no locations (`show` flags them). Unknown fields are rejected, inside locations too. `added` is RFC 3339 UTC.
+
+### The seal
+
+`seal` is the lowercase hex SHA-256 of the compact JSON of the entry without `seal`: fields in a fixed order
+(`schema, id, added, added_at_commit, area, priority, locations, note, blocked_by`). It covers values, not file
+formatting, so reformatting or reordering keys keeps it valid, and any value change breaks it. Entries are changed only
+through `backlog create|edit|rm`. A hand edit is re-accepted only through `backlog edit <id> --adopt`, which the user
+runs. **Agents must never read, copy or recompute a seal, and never run `--adopt` unless the user asks.**
+
+`--adopt` cannot change what the repository vouches for. When the entry is tracked at `HEAD` it cannot change `added`;
+`added_at_commit` must be one of the id's pinned commits when the id has any pin ref, else equal the tracked value. With
+neither available (a fresh clone, an untracked entry) it is allowed and prints a warning.
+
+### Pinned commits
+
+Every pinned commit has its own ref, `refs/backlog/<id>/<added_at_commit>`, whose value is that commit; it keeps the commit
+alive through amends, rebases and `git gc`. The refs are shared by every worktree of the repository while the entry files
+belong to a branch, so an id can have several refs, one per commit that some branch's file names.
+
+- `create` pins `HEAD`.
+- `edit` with locations adds the ref for the new `HEAD` and leaves the existing refs of the id alone; when the commit does
+  not change it adds nothing.
+- `rm` deletes the file and, of the id's refs, only those that no other branch or worktree still names: a ref survives
+  while some other local branch tip, or the HEAD of another worktree (a detached one included), has
+  `<backlog dir>/<id>.toml` naming that commit. The current checkout does not count, since it stops tracking the file once
+  the removal is committed. It prints `removed <id>` per entry and, when refs were kept, which ones and why; commit the
+  deletion, and `gc-refs` drops the refs once nothing names them.
+- `show` reads from `refs/backlog/<id>/<added_at_commit>`, else `added_at_commit`, else `HEAD` with a prominent notice.
+- A new id is never one that has any ref.
+
+The refs live in the local repository: push them (`git push origin 'refs/backlog/*'`) if other clones need them.
+
+### Collecting and recreating refs
+
+```sh
+backlog gc-refs [--dry]
+backlog repair-refs [--dry]
+```
+
+`gc-refs` deletes every `refs/backlog/<id>/<commit>` for which no local branch tip, no worktree HEAD, and neither the
+index nor the working tree of the current checkout has `<backlog dir>/<id>.toml` naming `<commit>`. `--dry` deletes
+nothing and lists what it would delete. It never runs on its own. Uncommitted files in other worktrees are not seen: run
+it where nothing of the kind is pending, or use `--dry` first.
+
+`repair-refs` is the additive counterpart: for every entry file in the working tree or index of the current checkout, it
+creates `refs/backlog/<id>/<added_at_commit>` when it is missing. A commit that is not a full object id present in this
+clone cannot be pinned: that entry is reported as unrepairable and nothing is created for it. It prints each created ref
+and a summary (`created`, `already fine`, `unrepairable`), is idempotent, never deletes a ref and never rewrites an
+entry. `--dry` creates nothing.
+
+### Writes and locks
+
+An entry file is written to a hidden temporary file beside it and renamed over the original, so a crash never leaves a
+truncated entry. `create`, `edit`, `edit --adopt` and `rm` hold a per-entry lock for the whole read-modify-write: an
+atomic `mkdir` of `<git common dir>/backlog/locks/<id>.lock` (outside the backlog directory, shared by all worktrees),
+taken before the entry is read. A second command waits briefly and then fails with a message naming the holder. A lock
+whose process is gone, or that is stale, is broken.
+
+## Environment
+
+| Variable | Meaning |
+|---|---|
+| `BACKLOG_PATH` | The backlog directory. Empty counts as unset. A relative value is resolved against the current directory. |
+
+Without `BACKLOG_PATH`, `backlog/` is searched upward from the current directory for the first one holding
+`.config.toml`; when there is none the directory is `./backlog`. Git commands always run in the repository that contains
+the backlog directory, so location paths mean the same thing wherever you invoke from.
+
+The release repository and API that `backlog self update` talks to can be overridden with `BACKLOG_RELEASE_REPO`
+(default `gaetschwartz/backlog`) and `BACKLOG_API_BASE` (default `https://api.github.com`). `NO_COLOR` turns colour off.
+
+## Installation
+
+### The release assets
+
+Every release (a `v*` tag) carries raw binaries named `backlog-<target triple>` (`.exe` on Windows) and one `SHA256SUMS`
+file in `sha256sum` format (`<hash>  <file>`):
+
+| Asset | Platform |
+|---|---|
+| `backlog-x86_64-unknown-linux-gnu` | Linux x86-64, glibc (built on Ubuntu 22.04: glibc 2.35 or later) |
+| `backlog-aarch64-unknown-linux-gnu` | Linux ARM64, glibc |
+| `backlog-x86_64-unknown-linux-musl` | Linux x86-64, static (Alpine, any glibc) |
+| `backlog-aarch64-unknown-linux-musl` | Linux ARM64, static |
+| `backlog-x86_64-apple-darwin` | macOS Intel |
+| `backlog-aarch64-apple-darwin` | macOS Apple Silicon |
+| `backlog-x86_64-pc-windows-msvc.exe` | Windows x86-64 |
+
+To verify by hand: `sha256sum -c --ignore-missing SHA256SUMS`.
+
+### install.sh
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/gaetschwartz/backlog/develop/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/gaetschwartz/backlog/develop/install.sh | sh -s -- --dir ~/bin --version 0.2.0
+```
+
+POSIX `sh`. It detects the operating system, the architecture (an x86-64 shell under Rosetta installs the ARM64
+build) and, on Linux, glibc against musl; downloads `backlog-<triple>` and `SHA256SUMS` with `curl` (or `wget`);
+refuses to install when the SHA-256 (`sha256sum`, else `shasum -a 256`) does not match; installs to
+`${BACKLOG_INSTALL_DIR:-$HOME/.local/bin}`; and prints the `PATH` line for your shell when the directory is not on
+`PATH`. Flags: `--dir DIR`, `--version X.Y.Z` (or `BACKLOG_VERSION`), `--help`. Colour only on a terminal and with
+`NO_COLOR` unset. It never uses sudo.
+
+### backlog self install
+
+`backlog self install [--dir DIR]` copies the running executable into `DIR` (default `~/.local/bin`, or
+`%LOCALAPPDATA%\Programs\backlog\bin` on Windows), atomically, and prints the `PATH` line for your shell (`export` for
+bash, zsh and sh, `fish_add_path` for fish, `setx` on Windows) when `DIR` is not on `PATH`. It leaves a different
+binary already there alone unless `--force`.
+
+### backlog self update
+
+`backlog self update` asks the GitHub releases API for the newest release (or `--version X.Y.Z`), picks the asset for the
+platform the binary was built for (musl stays musl), downloads it and `SHA256SUMS`, refuses when the checksum does not
+match, and replaces the running executable (a rename over it on Unix; on Windows the running file is renamed aside
+first). `--check` only reports. It never needs root; when the executable's directory is not writable it says so and
+suggests `backlog self install --dir`.
+
+### backlog init
+
+Run it inside a git repository to set it up for `backlog`:
+
+```sh
+backlog init
+```
+
+It asks, with the default shown: the backlog directory (`backlog`), the areas (`general`, only when
+`.config.toml` does not exist yet), and whether to install the git pre-commit hook, the Claude Code hooks, the Claude
+Code skill, and the justfile module (all yes). Before it writes anything it prints the plan, naming every file it will
+create or change, and asks for confirmation. It then writes:
+
+- `<backlog dir>/.config.toml` (only when absent: `areas` and `min_version`, the running version) and always the
+  `[install]` record of the answers;
+- `<git common dir>/hooks/pre-commit`, the shim described under "Git pre-commit hook";
+- the hooks in `.claude/settings.json`, merged with the existing JSON: other keys and other hooks are never touched, a key
+  keeps its position, and our two entries are added only when absent;
+- `.claude/skills/backlog/SKILL.md`, the skill embedded in the binary;
+- `<backlog dir>/backlog.Justfile` (forwards each recipe to `backlog`) and, in the root `justfile` (`justfile`,
+  `Justfile` or `.justfile`, created when there is none), `mod backlog '<backlog dir>/backlog.Justfile'` in the quote style of the
+  existing `mod` lines. An existing `mod backlog` line is left alone.
+
+Running it again changes nothing and says `already up to date` per item; the recorded answers are its defaults. Flags:
+
+| Flag | Meaning |
+|---|---|
+| `--yes`, `-y` | take the default (or the recorded answer) for every question and skip the confirmation; without a terminal and without `--yes` it fails instead of waiting |
+| `--dry-run` | print the plan and change nothing |
+| `--areas a,b` | the areas of a new backlog |
+| `--dir PATH` | the backlog directory (relative to the current directory) |
+| `--no-git-hook`, `--no-claude-hook`, `--no-skill`, `--no-justfile` | leave that feature out (the positive forms `--git-hook`, ... answer yes without asking) |
+| `--force-skill` | overwrite a `SKILL.md` that backlog does not manage |
+
+It refuses, and writes nothing at all, when it would have to write through a symlinked hook, chain over an existing
+`pre-commit.before-backlog`, parse a `settings.json` that is not a JSON object, or overwrite a skill file it does not
+manage. Commit the result.
+
+## Hooks
+
+### Git pre-commit hook
+
+`backlog init` writes `<git common dir>/hooks/pre-commit`, shared by all worktrees. It is a POSIX `sh` shim of about
+a dozen lines (`hooks/pre-commit-shim.sh` in this repository, embedded in the binary) and is `sh` on purpose: git runs
+hooks with whatever `PATH` the committing tool has, and a hook that fails when `backlog` is not installed would fail
+every commit. The shim unsets `GIT_DIR`/`GIT_WORK_TREE`, runs a preserved foreign hook first, prints one line and exits 0
+(fails open) when `backlog` is not on `PATH`, and otherwise runs `backlog hook pre-commit <backlog dir>`. That runs
+`check --staged`, and only when the staged changes touch the backlog directory. When it rejects the commit it prints the
+findings and how to recover: `git restore --staged --worktree <file>` for a wrong deletion or a hand edit,
+`git restore --staged <backlog dir>` to unstage everything, and `backlog check --staged` to repeat the check. It also
+applies the `min_version` gate.
+
+An existing foreign pre-commit hook is moved to `pre-commit.before-backlog` and runs first; the installer refuses to chain
+when that name is taken, and refuses to write through a symlinked hook. Re-running it replaces its own hook only (found
+by the marker line `# backlog managed pre-commit hook`).
+
+### Claude Code hooks
+
+`backlog init` merges this into `.claude/settings.json` (the commands are wrappers that print one line and exit 0 when
+`backlog` is not installed):
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|mcp__plugin_serena_serena__.*|Bash",
+        "hooks": [{"type": "command", "command": "command -v backlog >/dev/null 2>&1 || { echo \"backlog: not installed; the backlog hook is skipped (install: https://github.com/gaetschwartz/backlog#install)\" >&2; exit 0; }; exec backlog hook pre"}]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [{"type": "command", "command": "command -v backlog >/dev/null 2>&1 || { echo \"backlog: not installed; the backlog hook is skipped (install: https://github.com/gaetschwartz/backlog#install)\" >&2; exit 0; }; exec backlog hook post"}]
+      }
+    ]
+  }
+}
+```
+
+- **PreToolUse** (`backlog hook pre`) denies the edit tools (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`) and the Serena
+  write tools when the resolved path is an entry file (`<backlog dir>/<id>.toml`; `.config.toml` and everything else stay
+  allowed), and classifies Bash (and Serena's `execute_shell_command`) commands that would delete, move, overwrite or
+  redirect into an entry file. It is a best-effort token scan: scripts that live in another file, command substitution and
+  computed paths pass it, and `check` still catches the result. `backlog <command>` itself is never seen as a mutation.
+- **PostToolUse** (`backlog hook post`) fingerprints the backlog directory and, only when it changed, runs `check`. **It
+  never blocks**: it always exits 0, and findings are advisory context that says no tool call failed because of them and
+  gives the fix. Only errors are reported, never warnings, and an unchanged problem is reported once per session.
+- An internal failure exits 1, which Claude Code treats as non-blocking.
+
+What each hook gates: PreToolUse denies the edit tools and shell mutations on entry files, and nothing else; PostToolUse
+gates nothing; the git pre-commit hook rejects a commit whose staged backlog changes fail `check --staged`.
+
+### Claude Code skill
+
+`.claude/skills/backlog/SKILL.md` teaches an agent when to use the backlog, the `backlog` commands, which entries it may
+add on its own (found defects) and which need the user's yes (ideas, features), deleting an entry the moment it is done,
+never editing a sealed file or running `--adopt` unasked, and how to recover from each `check` finding. It is embedded in
+the binary and carries a `<!-- managed by backlog init -->` marker: `backlog init` overwrites it when it carries the marker
+(so a new release updates it) and refuses to touch a file that does not.
+
+### Justfile module
+
+Optional. `backlog.Justfile` gives `just backlog list`, `just backlog create ...` and so on; each recipe is
+`backlog <recipe> "$@"`, so the flags are the binary's own.
+
+### CI check
+
+```yaml
+  backlog:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: curl -fsSL https://raw.githubusercontent.com/gaetschwartz/backlog/develop/install.sh | sh
+      - run: ~/.local/bin/backlog check
+```
+
+Pin refs are absent in a fresh clone, so `check` reports warnings there; with the full history it still verifies every
+location at the recorded commit.
+
+## Migrating from backlog-nu
+
+A repository that vendored the Nushell tool (a `git subtree` such as `tools/backlog-nu`, NUON entries in
+`backlog/*.nuon`) is converted by one command, run once in the repository:
+
+```sh
+backlog migrate            # add --dry-run to see the plan first
+backlog migrate --remove-vendored
+git add -A && git commit
+```
+
+It converts the entries, the config and the pin refs in place, and rewires the hooks, the skill link and the justfile
+line to the new model: the git hook becomes the `backlog` shim (the old chained hook name is carried over), the old
+`nu ... claude.nu` entries in `.claude/settings.json` are replaced by the `backlog hook` commands, the
+`.claude/skills/backlog` symlink into the subtree becomes a directory with the embedded skill, and the
+`mod backlog` line points at `<backlog dir>/backlog.Justfile`. Entries are validated and their seals recomputed; it is
+idempotent, and it refuses to touch anything it cannot validate (the repository is left as it was). `--remove-vendored`
+also deletes the old subtree directory. Then commit.
+
+### What changed from backlog-nu
+
+- A binary instead of Nushell scripts plus `just`: `backlog list` instead of `just backlog list`. `nu` and `just` are not
+  needed (the justfile module is optional).
+- Entries are `<id>.toml`, the config is `.config.toml` (comments survive), time is RFC 3339 UTC, and `-r` prints JSON
+  instead of NUON. The seal is the SHA-256 of canonical JSON, as before, over the same fields.
+- One entry schema (`schema = 1`); `migrate` maps both old schemas onto it.
+- `update`, `install-hooks`, `install-skill` and `migrate-refs` are gone: `backlog self update` updates the binary,
+  `backlog init` installs the hooks and the skill (and refreshes them after an update), and `backlog migrate` does the
+  one-time conversion, including the legacy pin refs.
+- `.config.toml` can set `min_version`; an older binary refuses to run and says to `backlog self update`.
+- `BACKLOG_PATH` is the only environment variable (it replaces `BACKLOG_NU_PATH`); the hooks call `backlog` from `PATH`
+  and fail open when it is missing.
+- Nothing is vendored into the repository any more: no subtree, no `tools/backlog-nu`.
+
+<!-- PARITY RESULTS -->
+
+<!-- BINARY SIZES -->
+
+## CI and releases
+
+`.github/workflows/ci.yml` runs on every push to `develop` and `main` and on pull requests: `cargo fmt --check`,
+`cargo nextest run --locked` on Linux and macOS, and a Windows build (`cargo build --all-targets`). Actions are pinned to
+their major tags and the build is cached with `Swatinem/rust-cache`.
+
+`.github/workflows/release.yml` runs on a `v*` tag. It first checks that the tag equals the version in `Cargo.toml`
+(through `cargo metadata`), then builds `--release` (fat LTO, stripped, `panic = abort`) for the seven targets above,
+names each `backlog-<triple>[.exe]`, smoke-tests it with `--version` where the runner can execute it, writes
+`SHA256SUMS`, and attaches everything to a GitHub release with `softprops/action-gh-release` (a tag with a `-` in it is
+marked a prerelease). To release: bump the version in `Cargo.toml`, commit, `git tag vX.Y.Z`, push the tag.
+
+**Cross-building: chosen, because.** Every target is built natively on a runner of its own architecture, and the musl
+targets with `musl-tools` (`musl-gcc`) on that same runner: `x86_64` on `ubuntu-22.04` and `ubuntu-latest`, `aarch64` on
+the GitHub-hosted `ubuntu-22.04-arm` and `ubuntu-24.04-arm` runners, macOS on `macos-latest` (the Intel build is a
+`--target` build of the same toolchain), Windows on `windows-latest`. The one native piece in the dependency tree is
+`ring` (TLS for `self update`), which needs a C compiler for the target; a native build has the matching compiler, linker
+and libc without anything extra, whereas `cross` needs Docker images, and `cargo-zigbuild` adds Zig as a second toolchain
+to pin and trust. The glibc build is on Ubuntu 22.04 so it runs on glibc 2.35 and later; the musl build is fully static.
+The cost is that it needs GitHub's ARM runners (available for public repositories); if the repository is private, replace
+those two matrix rows with `cargo-zigbuild --target aarch64-unknown-linux-{gnu.2.35,musl}` on `ubuntu-latest`.
+
+**cargo-dist: not a clean fit, chosen not to use it, because.** `dist` (cargo-dist) packages each target as a tarball or
+zip, writes per-archive `.sha256` files plus a unified `sha256.sum`, generates its own shell and PowerShell installers
+and owns the release workflow (`dist generate` rewrites `release.yml`). This tool's contract is different and small: raw
+binaries named `backlog-<triple>`, one `SHA256SUMS`, an `install.sh` we control, and a `self update` that selects an asset
+by that name and verifies that file. Fitting `dist` to it would mean either changing the contract (archives to unpack in
+`install.sh` and in `self update`, a different checksum file name) or switching off its archives, installers and
+workflow generation and keeping a custom job anyway. A 100-line workflow we fully own is smaller than the configuration
+that would bend `dist` to this shape. Revisit if the tool needs package-manager publishing (Homebrew, npm, MSI).
