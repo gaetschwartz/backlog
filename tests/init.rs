@@ -545,7 +545,11 @@ fn a_foreign_backlog_module_is_left_alone_and_a_vendored_one_is_rewritten_on_req
         read(&root.join("Justfile")),
         "mod backlog 'backlog/backlog.Justfile'\nset quiet\n"
     );
-    assert!(!root.join("justfile").exists());
+    let names: Vec<_> = fs::read_dir(root)
+        .expect("read_dir")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    assert!(!names.iter().any(|name| name == "justfile"));
 }
 
 #[test]
