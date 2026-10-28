@@ -1,4 +1,4 @@
-mod legacy;
+pub mod legacy;
 mod rewire;
 
 use std::process::ExitCode;

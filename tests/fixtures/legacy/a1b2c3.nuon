@@ -1,0 +1,16 @@
+{
+  schema: 2,
+  id: "a1b2c3",
+  added: 2026-10-08T10:00:00+02:00,
+  added_at_commit: "0123456789abcdef0123456789abcdef01234567",
+  area: "ingest",
+  priority: 2,
+  locations: [
+    {path: "src/a.rs", start: 1, end: 3},
+    {path: "README.md", start: null, end: null}
+  ],
+  note: "A note with unicode — é and \"quotes\"
+and a second line",
+  blocked_by: [],
+  seal: "68089fa26b1aef8862d58c162eb9cb7f456f3d8a299e8b7dc3cd8019a076903f"
+}

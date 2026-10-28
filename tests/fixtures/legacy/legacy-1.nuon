@@ -1,0 +1,12 @@
+{
+  schema: 1,
+  id: "legacy-1",
+  added: 2026-01-01T00:00:00+01:00,
+  added_at_commit: "0123456789abcdef0123456789abcdef01234567",
+  area: "ingest",
+  priority: 3,
+  locations: [],
+  note: "old entry",
+  blocked_by: [],
+  seal: "7396d4eea9b4da097ea4c3e25aa764e6a9cd60fe93bd81e92a767b73fd3c9f33"
+}
