@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 
 use backlog::guard::{
@@ -275,12 +276,14 @@ fn real_path_normalises_lexically_and_clamps_at_the_root() {
     );
 }
 
+#[cfg(unix)]
 struct LinkedProject {
     _roots: [tempfile::TempDir; 2],
     real_project: Utf8PathBuf,
     linked_project: Utf8PathBuf,
 }
 
+#[cfg(unix)]
 fn linked_project() -> LinkedProject {
     let real_root = tempfile::tempdir().unwrap();
     let link_root = tempfile::tempdir().unwrap();
@@ -298,6 +301,7 @@ fn linked_project() -> LinkedProject {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn symlinked_spellings_of_the_backlog_are_resolved() {
     let fixture = linked_project();
@@ -323,6 +327,7 @@ fn symlinked_spellings_of_the_backlog_are_resolved() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_dangling_symlink_is_not_followed() {
     let root = tempfile::tempdir().unwrap();

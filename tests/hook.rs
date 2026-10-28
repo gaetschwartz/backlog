@@ -1,4 +1,5 @@
 use std::fs::{self, File};
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::sleep;
@@ -206,6 +207,7 @@ fn a_serena_prefix_does_not_make_a_plain_tool_name_match() {
     ));
 }
 
+#[cfg(unix)]
 #[test]
 fn symlinked_spellings_of_the_backlog_are_resolved() {
     let real_root = tempfile::tempdir().unwrap();
@@ -302,24 +304,22 @@ fn the_backlog_directory_follows_the_configured_path_and_the_project_dir() {
 
 #[test]
 fn the_backlog_directory_base_falls_back_from_project_dir_to_payload_cwd_to_pwd() {
+    let tmp = Utf8PathBuf::try_from(std::fs::canonicalize("/tmp").unwrap()).unwrap();
     let payload = json!({"cwd": "/tmp/backlog-hook-tests/from-payload"});
     let from_payload = hook_backlog_dir(&payload, &env());
     assert_eq!(
         from_payload,
-        Utf8Path::new("/tmp/backlog-hook-tests/from-payload/backlog")
+        tmp.join("backlog-hook-tests/from-payload/backlog")
     );
     let from_pwd = hook_backlog_dir(&json!({}), &env());
-    assert_eq!(
-        from_pwd,
-        Utf8Path::new("/tmp/backlog-hook-tests/proj/backlog")
-    );
+    assert_eq!(from_pwd, tmp.join("backlog-hook-tests/proj/backlog"));
     let project = HookEnv {
         project_dir: Some("/tmp/backlog-hook-tests/p".into()),
         ..env()
     };
     assert_eq!(
         hook_backlog_dir(&payload, &project),
-        Utf8Path::new("/tmp/backlog-hook-tests/p/backlog")
+        tmp.join("backlog-hook-tests/p/backlog")
     );
 }
 
@@ -862,6 +862,7 @@ fn the_hook_reports_a_same_size_edit_that_keeps_the_mtime() {
     assert!(advice.contains("seal: does not match"));
 }
 
+#[cfg(unix)]
 #[test]
 fn the_fingerprint_includes_symlinks() {
     let fixture = Fixture::new();
