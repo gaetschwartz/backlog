@@ -52,8 +52,7 @@ A note or query that starts with a dash goes after a double dash: `backlog creat
   and only then re-seals and rewrites the file in canonical formatting. On failure it prints every error and leaves the
   file untouched. Agents must never run it unless the user asks.
 - **`list` and `search`** sort on a comma-separated field list (`priority`, `added`, `area`, `id`; default
-  `priority,added`). A `-` prefix reverses a field: `--sort=-added`. A null priority sorts last, and `id` is always the
-  final key, so the order is total. `--since` and `--until` take a date, a datetime or a duration (`7day`, `2wk`). A
+  `priority,added`). A `-` prefix reverses a field: `--sort=-added`. `id` is always the final key, so the order is total. `--since` and `--until` take a date, a datetime or a duration (`7day`, `2wk`). A
   bare date (`2026-10-05`) means the whole local day: `--since` starts at 00:00 and `--until` ends at 23:59:59.
   `--path` is a substring of a location path (entries without locations never match); `--commit` is a prefix of
   `added_at_commit`. Times display in local time.

@@ -64,3 +64,35 @@ atomic writes), `git` (tokio subprocess wrapper), `repo` (git root + backlog dir
 Release assets are raw binaries `backlog-<target triple>[.exe]` plus `SHA256SUMS`. `install.sh` (POSIX sh) downloads the
 asset for the platform, verifies it, and installs to `~/.local/bin`; `backlog self install [--dir D]` copies the running
 binary; `backlog self update` fetches the latest release and replaces the running binary after verifying the checksum.
+
+## Migration from backlog-nu (`backlog migrate`)
+
+One explicit, idempotent conversion; the only code that knows the old format is `src/migrate/legacy.rs`, behind the
+default-on cargo feature `legacy-migrate` (it is the only user of the `nuon` and `nu-protocol` crates; building with
+`--no-default-features` drops about 2.8 MB from the binary and a large part of the build).
+
+1. Reads `.config.nuon` and every `<id>.nuon` with the real NUON parser (`nuon` 0.116), checks each old entry against
+   its old rules and its old seal (the canonical JSON of the old fields, `added` rendered with the entry's own offset),
+   converts it to the new typed `Entry`, validates that, and refuses everything (nothing written) when any entry fails.
+   Entries that already have a differing `<id>.toml` also refuse.
+2. Writes `.config.toml` (areas, `min_version` = this binary, the recorded old `[install]` flags) and the `.toml`
+   entries, then deletes the `.nuon` files.
+3. Converts legacy flat pin refs (`refs/backlog/<id>`) and recreates missing `refs/backlog/<id>/<commit>` refs.
+4. Rewires the repository through the `init` library functions: git hook (old marker replaced, chained hook renamed),
+   `.claude/settings.json` (old `nu ... claude.nu` commands dropped, new `backlog hook` commands added), the skill
+   (old symlink replaced by the embedded file), the justfile `mod backlog` line; detection falls back to the artifacts
+   when the config carries no install record. `--remove-vendored` deletes the subtree directory (recorded path, or the
+   one named by the old `mod backlog` line) after checking it looks like backlog-nu.
+5. Prints a note when `.claude/settings.json` permission rules still name `just backlog`; it does not rewrite them.
+
+## Deliberate differences from the Nushell tool
+
+- Wording: messages say `backlog ...` instead of `just backlog ...`; `edit` prints `edited <id>` instead of
+  `<id> schema <n>`; `adopt` prints `adopted <id>`; parse errors come from the TOML parser.
+- `-r` is JSON; `added` is UTC RFC 3339; location `start`/`end` keys are omitted when null.
+- Dates in the text output use the correct UTC offset of each instant. Nushell's `date to-timezone local` applies the
+  offset in force today to every date, so entries added in the DST hour after midnight list one day earlier there.
+- The list line truncates the first note line at 100 bytes on a character boundary (Nushell cut at a byte and emitted a
+  replacement character inside a multi-byte character).
+- clap usage errors exit 1 (as every failure did), `-n` rejects negatives at parse time.
+- `check` and the staged check read `git ls-files -z`, so unusual file names are not quoted by git.
