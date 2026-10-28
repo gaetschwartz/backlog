@@ -22,13 +22,17 @@ pub fn lexical_normalize(path: &Utf8Path) -> Utf8PathBuf {
 }
 
 pub fn configured_dir_from_env() -> Option<String> {
-    std::env::var(ENV_PATH).ok().filter(|value| !value.is_empty())
+    std::env::var(ENV_PATH)
+        .ok()
+        .filter(|value| !value.is_empty())
 }
 
 pub fn backlog_dir(base: &Utf8Path, configured: Option<&str>) -> Utf8PathBuf {
     match configured.filter(|value| !value.is_empty()) {
         None => base.join(DEFAULT_DIR_NAME),
-        Some(value) if Utf8Path::new(value).is_absolute() => lexical_normalize(Utf8Path::new(value)),
+        Some(value) if Utf8Path::new(value).is_absolute() => {
+            lexical_normalize(Utf8Path::new(value))
+        }
         Some(value) => lexical_normalize(&base.join(value)),
     }
 }

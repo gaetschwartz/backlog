@@ -1,0 +1,141 @@
+use std::collections::HashSet;
+
+use jiff::Timestamp;
+
+use crate::config::Config;
+use crate::entry::{CommitSha, Entry, EntryId, Location, SCHEMA, Validation, is_valid_id};
+use crate::error::Error;
+use crate::lock::with_entry_lock;
+use crate::refs::{pin_ref, pinned_ids, reject_legacy_refs, unpin_unheld};
+use crate::repo::Repo;
+use crate::resolve::check_new_location;
+use crate::store::{entry_ids_on_disk, entry_path, new_id, parse_entry, read_all, write_entry};
+
+pub struct NewEntry<'a> {
+    pub area: &'a str,
+    pub priority: i64,
+    pub blocked_by: &'a [String],
+    pub note: &'a str,
+    pub locations: &'a [String],
+}
+
+fn whole_second_now() -> Timestamp {
+    Timestamp::from_second(Timestamp::now().as_second()).unwrap_or_else(|_| Timestamp::now())
+}
+
+pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<EntryId, Error> {
+    let config = Config::load(&repo.dir).await?;
+    reject_legacy_refs(repo).await?;
+    let parsed: Vec<Location> = new
+        .locations
+        .iter()
+        .map(|spec| Location::parse(spec))
+        .collect();
+    if parsed.is_empty() {
+        return Err(Error::usage_with_help(
+            "at least one location is required",
+            "path[:start[-end]]",
+        ));
+    }
+    let existing = read_all(&repo.dir).await;
+    let ids: Vec<EntryId> = existing.iter().map(|e| e.id.clone()).collect();
+    let mut taken: HashSet<String> = entry_ids_on_disk(&repo.dir).into_iter().collect();
+    taken.extend(pinned_ids(&repo.git.pin_refs().await?));
+    let id = new_id(&taken)?;
+    let commit = repo.git.head_sha().await?;
+    let entry = Entry {
+        schema: SCHEMA,
+        id: id.clone(),
+        added: whole_second_now(),
+        added_at_commit: CommitSha::new(commit.clone()),
+        area: new.area.to_owned(),
+        priority: new.priority,
+        note: new.note.to_owned(),
+        blocked_by: new.blocked_by.iter().map(EntryId::new).collect(),
+        seal: String::new(),
+        locations: parsed.clone(),
+    }
+    .sealed();
+    let options = Validation {
+        areas: Some(&config.areas),
+        ids: Some(&ids),
+        ignore_seal: false,
+    };
+    let mut problems = entry.validate(&options);
+    for location in &parsed {
+        problems.extend(check_new_location(&repo.git, location).await?);
+    }
+    if !problems.is_empty() {
+        return Err(Error::CannotCreate { problems });
+    }
+    with_entry_lock(repo, id.as_str(), async {
+        let path = entry_path(&repo.dir, id.as_str())?;
+        if path.exists() {
+            return Err(Error::AlreadyExists { id: id.to_string() });
+        }
+        write_entry(&repo.dir, &entry).await?;
+        if let Err(error) = pin_ref(repo, id.as_str(), &commit).await {
+            let _ = tokio::fs::remove_file(&path).await;
+            return Err(error);
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(id)
+}
+
+pub struct Removed {
+    pub id: String,
+    pub kept: Vec<String>,
+}
+
+async fn verify_removable(repo: &Repo, id: &str) -> Result<(), Error> {
+    let path = entry_path(&repo.dir, id)?;
+    if !path.exists() {
+        return Err(Error::UnknownId { id: id.to_owned() });
+    }
+    let usable = tokio::fs::read_to_string(&path)
+        .await
+        .ok()
+        .is_some_and(|text| parse_entry(&text).is_ok());
+    if usable {
+        Ok(())
+    } else {
+        Err(Error::NotAnEntryFile { id: id.to_owned() })
+    }
+}
+
+pub async fn remove_entries(repo: &Repo, ids: &[String]) -> Result<Vec<Removed>, Error> {
+    let invalid: Vec<String> = ids
+        .iter()
+        .filter(|id| !is_valid_id(id))
+        .map(|id| format!("{id:?}"))
+        .collect();
+    if !invalid.is_empty() {
+        return Err(Error::InvalidId {
+            id: invalid.join(", "),
+        });
+    }
+    for id in ids {
+        verify_removable(repo, id).await?;
+    }
+    reject_legacy_refs(repo).await?;
+    let mut removed = Vec::with_capacity(ids.len());
+    for id in ids {
+        let kept = with_entry_lock(repo, id, async {
+            verify_removable(repo, id).await?;
+            let kept = unpin_unheld(repo, id).await?;
+            let path = entry_path(&repo.dir, id)?;
+            tokio::fs::remove_file(&path)
+                .await
+                .map_err(|source| Error::Io { path, source })?;
+            Ok(kept)
+        })
+        .await?;
+        removed.push(Removed {
+            id: id.clone(),
+            kept,
+        });
+    }
+    Ok(removed)
+}

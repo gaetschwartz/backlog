@@ -4,7 +4,8 @@ use camino::Utf8PathBuf;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
-pub const MIGRATE_HINT: &str = "run `backlog migrate` once to convert them to one ref per pinned commit";
+pub const MIGRATE_HINT: &str =
+    "run `backlog migrate` once to convert them to one ref per pinned commit";
 pub const ID_HINT: &str = "ids are letters, digits, `_` and `-`, and do not start with `-`";
 pub const CHECK_HINT: &str = "run `check` for details";
 pub const SEAL_GUIDANCE: &str = "entries are changed only through `backlog create|edit|rm`; agents must never recompute a seal or run `--adopt` unless the user asks; if the user hand-edited, they run `backlog edit <id> --adopt`";
@@ -36,11 +37,17 @@ pub enum Error {
     #[oopsie("missing {path}")]
     MissingConfig { path: Utf8PathBuf },
     #[oopsie("cannot parse {label}")]
-    ConfigParse { label: String, source: toml::de::Error },
+    ConfigParse {
+        label: String,
+        source: toml::de::Error,
+    },
     #[oopsie("cannot write the config")]
     ConfigWrite { source: toml::ser::Error },
     #[oopsie("invalid {label}")]
-    ConfigInvalid { label: String, problems: Vec<String> },
+    ConfigInvalid {
+        label: String,
+        problems: Vec<String>,
+    },
     #[oopsie("this repository requires backlog {required} or later, this is {current}")]
     TooOld { required: String, current: String },
     #[oopsie("legacy pin refs exist: {refs}")]
@@ -62,9 +69,16 @@ pub enum Error {
     #[oopsie("entry {id} already exists")]
     AlreadyExists { id: String },
     #[oopsie("entry {id} is locked by process {holder}")]
-    Locked { id: String, holder: String, lock: Utf8PathBuf },
+    Locked {
+        id: String,
+        holder: String,
+        lock: Utf8PathBuf,
+    },
     #[oopsie("{message}")]
-    Usage { message: String, help: Option<String> },
+    Usage {
+        message: String,
+        help: Option<String>,
+    },
     #[oopsie("cannot sort by '{field}'")]
     SortField { field: String, allowed: String },
     #[oopsie("invalid date or duration '{value}'")]
@@ -72,15 +86,25 @@ pub enum Error {
     #[oopsie("invalid regular expression")]
     InvalidRegex { source: regex::Error },
     #[oopsie("{path}: input/output error")]
-    Io { path: Utf8PathBuf, source: io::Error },
+    Io {
+        path: Utf8PathBuf,
+        source: io::Error,
+    },
     #[oopsie("git failed")]
     Git { source: GitError },
     #[oopsie("cannot serialize json")]
     Json { source: serde_json::Error },
     #[oopsie("{message}")]
-    Install { message: String, help: Option<String> },
+    Install {
+        message: String,
+        help: Option<String>,
+    },
     #[oopsie("{label}")]
-    Command { label: String, hints: Vec<String>, source: BoxError },
+    Command {
+        label: String,
+        hints: Vec<String>,
+        source: BoxError,
+    },
 }
 
 pub trait Hint {
@@ -92,15 +116,25 @@ impl Error {
     where
         E: Hint + std::error::Error + Send + Sync + 'static,
     {
-        Self::Command { label: label.into(), hints: source.hints(), source: Box::new(source) }
+        Self::Command {
+            label: label.into(),
+            hints: source.hints(),
+            source: Box::new(source),
+        }
     }
 
     pub fn usage(message: impl Into<String>) -> Self {
-        Self::Usage { message: message.into(), help: None }
+        Self::Usage {
+            message: message.into(),
+            help: None,
+        }
     }
 
     pub fn usage_with_help(message: impl Into<String>, help: impl Into<String>) -> Self {
-        Self::Usage { message: message.into(), help: Some(help.into()) }
+        Self::Usage {
+            message: message.into(),
+            help: Some(help.into()),
+        }
     }
 
     pub fn help(&self) -> Vec<String> {
@@ -113,10 +147,14 @@ impl Error {
                 crate::dir::ENV_PATH
             )],
             Self::MissingConfig { .. } => {
-                vec!["create it with the allowed areas, e.g. {areas: [ingest, pipeline]}".to_owned()]
+                vec![
+                    "create it with the allowed areas, e.g. {areas: [ingest, pipeline]}".to_owned(),
+                ]
             }
             Self::ConfigInvalid { problems, .. } => vec![problems.join("; ")],
-            Self::TooOld { .. } => vec!["run `backlog self update` or reinstall from the release page".to_owned()],
+            Self::TooOld { .. } => {
+                vec!["run `backlog self update` or reinstall from the release page".to_owned()]
+            }
             Self::LegacyRefs { .. } => vec![MIGRATE_HINT.to_owned()],
             Self::SealMismatch { .. } => vec![SEAL_GUIDANCE.to_owned()],
             Self::CannotCreate { problems }
@@ -128,7 +166,9 @@ impl Error {
             Self::Usage { help, .. } | Self::Install { help, .. } => help.iter().cloned().collect(),
             Self::Command { hints, .. } => hints.clone(),
             Self::SortField { allowed, .. } => vec![format!("allowed: {allowed}")],
-            Self::Git { source: GitError::Failed { stderr, .. } } => non_empty_trimmed(stderr),
+            Self::Git {
+                source: GitError::Failed { stderr, .. },
+            } => non_empty_trimmed(stderr),
             Self::NoCommits
             | Self::UnknownId { .. }
             | Self::ConfigParse { .. }
@@ -148,7 +188,11 @@ impl Error {
 
 fn non_empty_trimmed(text: &str) -> Vec<String> {
     let trimmed = text.trim();
-    if trimmed.is_empty() { Vec::new() } else { vec![trimmed.to_owned()] }
+    if trimmed.is_empty() {
+        Vec::new()
+    } else {
+        vec![trimmed.to_owned()]
+    }
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

@@ -30,7 +30,11 @@ pub struct Config {
 
 impl Config {
     pub fn new(areas: Vec<String>, min_version: Version) -> Self {
-        Self { areas, min_version: Some(min_version.to_string()), install: None }
+        Self {
+            areas,
+            min_version: Some(min_version.to_string()),
+            install: None,
+        }
     }
 
     pub fn problems(&self) -> Vec<String> {
@@ -64,30 +68,54 @@ impl Config {
     }
 
     pub fn parse(text: &str, label: &str) -> Result<Self, Error> {
-        let table: toml::Table =
-            text.parse().map_err(|source| Error::ConfigParse { label: label.to_owned(), source })?;
-        if let Some(required) = table.get("min_version").and_then(toml::Value::as_str).and_then(Version::parse) {
+        let table: toml::Table = text.parse().map_err(|source| Error::ConfigParse {
+            label: label.to_owned(),
+            source,
+        })?;
+        if let Some(required) = table
+            .get("min_version")
+            .and_then(toml::Value::as_str)
+            .and_then(Version::parse)
+        {
             let current = Version::current();
             if current < required {
-                return Err(Error::TooOld { required: required.to_string(), current: current.to_string() });
+                return Err(Error::TooOld {
+                    required: required.to_string(),
+                    current: current.to_string(),
+                });
             }
         }
-        let config: Self = table
-            .try_into()
-            .map_err(|source| Error::ConfigParse { label: label.to_owned(), source })?;
+        let config: Self = table.try_into().map_err(|source| Error::ConfigParse {
+            label: label.to_owned(),
+            source,
+        })?;
         let problems = config.problems();
-        if problems.is_empty() { Ok(config) } else { Err(Error::ConfigInvalid { label: label.to_owned(), problems }) }
+        if problems.is_empty() {
+            Ok(config)
+        } else {
+            Err(Error::ConfigInvalid {
+                label: label.to_owned(),
+                problems,
+            })
+        }
     }
 
     pub async fn load(dir: &Utf8Path) -> Result<Self, Error> {
         if !dir.exists() {
-            return Err(Error::MissingDirectory { dir: dir.to_owned() });
+            return Err(Error::MissingDirectory {
+                dir: dir.to_owned(),
+            });
         }
         let path = dir.join(CONFIG_FILE);
         if !path.exists() {
             return Err(Error::MissingConfig { path });
         }
-        let text = tokio::fs::read_to_string(&path).await.map_err(|source| Error::Io { path: path.clone(), source })?;
+        let text = tokio::fs::read_to_string(&path)
+            .await
+            .map_err(|source| Error::Io {
+                path: path.clone(),
+                source,
+            })?;
         Self::parse(&text, path.as_str())
     }
 }

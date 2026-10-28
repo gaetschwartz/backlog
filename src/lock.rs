@@ -20,11 +20,19 @@ const LOCK_DIR: &str = "locks";
 
 async fn lock_path(repo: &Repo, id: &str) -> Result<Utf8PathBuf, Error> {
     let common = repo.git.common_dir().await?;
-    Ok(common.join(LOCK_PARENT).join(LOCK_DIR).join(format!("{id}.lock")))
+    Ok(common
+        .join(LOCK_PARENT)
+        .join(LOCK_DIR)
+        .join(format!("{id}.lock")))
 }
 
 async fn holder(lock: &Utf8Path) -> Option<u32> {
-    tokio::fs::read_to_string(lock.join(PID_FILE)).await.ok()?.trim().parse().ok()
+    tokio::fs::read_to_string(lock.join(PID_FILE))
+        .await
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 async fn age(lock: &Utf8Path) -> Option<Duration> {
@@ -87,7 +95,12 @@ where
     check_id(id)?;
     let lock = lock_path(repo, id).await?;
     if let Some(parent) = lock.parent() {
-        tokio::fs::create_dir_all(parent).await.map_err(|source| Error::Io { path: parent.to_owned(), source })?;
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|source| Error::Io {
+                path: parent.to_owned(),
+                source,
+            })?;
     }
     let deadline = tokio::time::Instant::now() + LOCK_WAIT;
     loop {
@@ -97,8 +110,14 @@ where
         if !holder_alive(&lock).await {
             break_stale(&lock).await;
         } else if tokio::time::Instant::now() > deadline {
-            let holder = holder(&lock).await.map_or_else(|| "unknown".to_owned(), |pid| pid.to_string());
-            return Err(Error::Locked { id: id.to_owned(), holder, lock });
+            let holder = holder(&lock)
+                .await
+                .map_or_else(|| "unknown".to_owned(), |pid| pid.to_string());
+            return Err(Error::Locked {
+                id: id.to_owned(),
+                holder,
+                lock,
+            });
         } else {
             tokio::time::sleep(LOCK_POLL).await;
         }

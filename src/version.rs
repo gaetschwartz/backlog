@@ -20,11 +20,19 @@ impl Version {
         if parts.next().is_some() {
             return None;
         }
-        Some(Self { major, minor, patch })
+        Some(Self {
+            major,
+            minor,
+            patch,
+        })
     }
 
     pub fn current() -> Self {
-        Self::parse(CURRENT).unwrap_or(Self { major: 0, minor: 0, patch: 0 })
+        Self::parse(CURRENT).unwrap_or(Self {
+            major: 0,
+            minor: 0,
+            patch: 0,
+        })
     }
 }
 

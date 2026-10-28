@@ -1,0 +1,392 @@
+use std::collections::HashSet;
+
+use camino::Utf8Path;
+use serde::Serialize;
+
+use crate::conc::{GIT_CONCURRENCY, map_concurrent};
+use crate::config::Config;
+use crate::dir::{CONFIG_FILE, ENTRY_EXTENSION};
+use crate::entry::{Entry, EntryId, Validation, entry_ref, id_ref};
+use crate::error::{Error, MIGRATE_HINT};
+use crate::git::PinRef;
+use crate::refs::{legacy_refs, pinned_ids, pins_held_elsewhere};
+use crate::repo::Repo;
+use crate::resolve::resolve_location;
+use crate::store::{
+    FileEntry, is_entry_name, parse_entry, read_files, stem_of, stray_files, symlinked_files,
+};
+
+const SYMLINK_MODE: &str = "120000";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    Error,
+    Warning,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Finding {
+    pub level: Level,
+    #[serde(rename = "where")]
+    pub place: String,
+    pub message: String,
+}
+
+impl Finding {
+    pub fn new(level: Level, place: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            level,
+            place: place.into(),
+            message: message.into(),
+        }
+    }
+}
+
+pub struct EntryContext<'a> {
+    pub areas: &'a [String],
+    pub ids: &'a [EntryId],
+    pub refs: &'a [PinRef],
+    pub ignore_seal: bool,
+}
+
+pub async fn entry_findings(
+    repo: &Repo,
+    entry: &Entry,
+    stem: &str,
+    context: &EntryContext<'_>,
+) -> Result<Vec<(Level, String)>, Error> {
+    let options = Validation {
+        areas: Some(context.areas),
+        ids: Some(context.ids),
+        ignore_seal: context.ignore_seal,
+    };
+    let problems = entry.validate(&options);
+    let mut findings: Vec<(Level, String)> =
+        problems.iter().map(|m| (Level::Error, m.clone())).collect();
+    if entry.id.as_str() != stem {
+        findings.push((
+            Level::Error,
+            format!("id: {:?} does not match the file name", entry.id.as_str()),
+        ));
+    }
+    if !problems.is_empty() {
+        return Ok(findings);
+    }
+    let commit = &entry.added_at_commit;
+    let pinned = context
+        .refs
+        .iter()
+        .any(|r| r.id == entry.id.as_str() && r.commit.as_deref() == Some(commit.as_str()));
+    if !pinned && !entry.locations.is_empty() {
+        let reference = entry_ref(entry.id.as_str(), commit.as_str());
+        let recreate = if commit_on_local_branch(repo, commit.as_str()).await? {
+            format!(
+                "; recreate it with `backlog repair-refs` or `git update-ref {reference} {commit}`"
+            )
+        } else {
+            String::new()
+        };
+        findings.push((
+            Level::Warning,
+            format!("no pin ref {reference}; expected in a fresh clone or CI{recreate}"),
+        ));
+    }
+    if repo.git.commit_exists(commit.as_str()).await? {
+        for location in &entry.locations {
+            for message in
+                resolve_location(&repo.git, commit.as_str(), commit.short(), location).await?
+            {
+                findings.push((Level::Error, format!("location: {message}")));
+            }
+        }
+    } else {
+        findings.push((
+            Level::Warning,
+            format!(
+                "commit {} is not in this clone, so the locations were not verified",
+                commit.short()
+            ),
+        ));
+    }
+    Ok(findings)
+}
+
+async fn commit_on_local_branch(repo: &Repo, commit: &str) -> Result<bool, Error> {
+    let output = repo
+        .git
+        .run(&["branch", "--list", "--contains", commit])
+        .await?;
+    Ok(!output.stdout.trim().is_empty())
+}
+
+fn base_name(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
+}
+
+fn is_child_data_file(rel: &str, path: &str) -> bool {
+    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+    parent == rel && name.ends_with(&format!(".{ENTRY_EXTENSION}")) && name != CONFIG_FILE
+}
+
+fn is_child_entry(rel: &str, path: &str) -> bool {
+    is_child_data_file(rel, path) && is_entry_name(base_name(path))
+}
+
+struct Sources {
+    config: Config,
+    files: Vec<FileEntry>,
+    strays: Vec<String>,
+    symlinks: Vec<String>,
+    deleted: Vec<String>,
+}
+
+async fn staged_sources(repo: &Repo) -> Result<Sources, Error> {
+    let rel = repo.rel.as_str();
+    let staged = repo.git.index_records(repo.scope()).await?;
+    let strays = staged
+        .iter()
+        .filter(|r| is_child_data_file(rel, &r.path) && !is_child_entry(rel, &r.path))
+        .map(|r| base_name(&r.path).to_owned())
+        .collect();
+    let mut files = Vec::new();
+    for record in staged.iter().filter(|r| is_child_entry(rel, &r.path)) {
+        let outcome = match repo.git.blob(&record.sha).await {
+            Ok(text) => parse_entry(&text),
+            Err(error) => Err(error.to_string()),
+        };
+        files.push(FileEntry {
+            file: base_name(&record.path).to_owned(),
+            outcome,
+        });
+    }
+    let config_sha = staged
+        .iter()
+        .find(|r| base_name(&r.path) == CONFIG_FILE)
+        .map(|r| r.sha.clone());
+    let config = match config_sha {
+        None => Config::load(&repo.dir).await?,
+        Some(sha) => Config::parse(&repo.git.blob(&sha).await?, CONFIG_FILE)?,
+    };
+    let deleted_text = repo
+        .git
+        .out(&[
+            "diff",
+            "--cached",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            "--diff-filter=D",
+            "--",
+            repo.scope(),
+        ])
+        .await?;
+    let deleted = deleted_text
+        .split('\0')
+        .filter(|p| !p.is_empty() && is_child_entry(rel, p))
+        .map(|p| stem_of(base_name(p)).to_owned())
+        .collect();
+    let symlinks = staged
+        .iter()
+        .filter(|r| r.mode == SYMLINK_MODE && is_child_data_file(rel, &r.path))
+        .map(|r| base_name(&r.path).to_owned())
+        .collect();
+    Ok(Sources {
+        config,
+        files,
+        strays,
+        symlinks,
+        deleted,
+    })
+}
+
+async fn worktree_sources(repo: &Repo) -> Result<Sources, Error> {
+    Ok(Sources {
+        config: Config::load(&repo.dir).await?,
+        files: read_files(&repo.dir).await,
+        strays: stray_files(&repo.dir),
+        symlinks: symlinked_files(&repo.dir),
+        deleted: Vec::new(),
+    })
+}
+
+async fn tracked_here(repo: &Repo, rel: &str) -> Result<bool, Error> {
+    if repo
+        .git
+        .run(&["cat-file", "-e", &format!("HEAD:{rel}")])
+        .await?
+        .success
+    {
+        return Ok(true);
+    }
+    Ok(!repo
+        .git
+        .out(&["ls-files", "--stage", "--", rel])
+        .await?
+        .trim()
+        .is_empty())
+}
+
+fn full_text(error: &Error) -> String {
+    let mut text = error.to_string();
+    for help in error.help() {
+        text.push(' ');
+        text.push_str(&help);
+    }
+    text
+}
+
+pub async fn check_backlog(dir: &Utf8Path, staged: bool) -> Vec<Finding> {
+    let repo = match Repo::open(dir).await {
+        Ok(repo) => repo,
+        Err(error) => return vec![Finding::new(Level::Error, "git", error.to_string())],
+    };
+    let sources = if staged {
+        staged_sources(&repo).await
+    } else {
+        worktree_sources(&repo).await
+    };
+    let sources = match sources {
+        Ok(sources) => sources,
+        Err(error) => return vec![Finding::new(Level::Error, "config", full_text(&error))],
+    };
+    match gather(&repo, sources, staged).await {
+        Ok(findings) => findings,
+        Err(error) => vec![Finding::new(Level::Error, "git", full_text(&error))],
+    }
+}
+
+async fn gather(repo: &Repo, sources: Sources, staged: bool) -> Result<Vec<Finding>, Error> {
+    let all_refs = repo.git.pin_refs().await?;
+    let refs: Vec<PinRef> = all_refs
+        .iter()
+        .filter(|r| r.commit.is_some())
+        .cloned()
+        .collect();
+    let stems: Vec<String> = sources
+        .files
+        .iter()
+        .map(|f| stem_of(&f.file).to_owned())
+        .collect();
+    let ids: Vec<EntryId> = sources
+        .files
+        .iter()
+        .filter_map(|f| f.outcome.as_ref().ok())
+        .map(|e| e.id.clone())
+        .collect();
+    let mut findings: Vec<Finding> = Vec::new();
+    for file in &sources.files {
+        if let Err(message) = &file.outcome {
+            findings.push(Finding::new(Level::Error, &file.file, message));
+        }
+    }
+    for stray in &sources.strays {
+        findings.push(Finding::new(
+            Level::Error,
+            stray,
+            format!("not an entry file: only <id>.{ENTRY_EXTENSION} files belong in the backlog directory"),
+        ));
+    }
+    for link in &sources.symlinks {
+        findings.push(Finding::new(
+            Level::Error,
+            link,
+            "symlink: entries must be regular files, not links",
+        ));
+    }
+
+    let parsed: Vec<(String, Entry)> = sources
+        .files
+        .iter()
+        .filter_map(|f| f.outcome.as_ref().ok().map(|e| (f.file.clone(), e.clone())))
+        .collect();
+    let areas = sources.config.areas.clone();
+    let shared_ids = ids.clone();
+    let shared_refs = refs.clone();
+    let repo_owned = repo.clone();
+    let results = map_concurrent(parsed, GIT_CONCURRENCY, move |(file, entry)| {
+        let repo = repo_owned.clone();
+        let areas = areas.clone();
+        let ids = shared_ids.clone();
+        let refs = shared_refs.clone();
+        async move {
+            let context = EntryContext {
+                areas: &areas,
+                ids: &ids,
+                refs: &refs,
+                ignore_seal: false,
+            };
+            let found = entry_findings(&repo, &entry, stem_of(&file), &context).await;
+            (file, found)
+        }
+    })
+    .await;
+    for (file, found) in results {
+        for (level, message) in found? {
+            findings.push(Finding::new(level, &file, message));
+        }
+    }
+
+    let mut seen = HashSet::with_capacity(ids.len());
+    let mut repeated = HashSet::new();
+    for id in &ids {
+        if !seen.insert(id) {
+            repeated.insert(id.clone());
+        }
+    }
+    for id in repeated {
+        findings.push(Finding::new(
+            Level::Error,
+            id.as_str(),
+            "id is used by more than one entry",
+        ));
+    }
+    for legacy in legacy_refs(&all_refs) {
+        findings.push(Finding::new(
+            Level::Error,
+            id_ref(&legacy.id),
+            format!("legacy pin ref; {MIGRATE_HINT}"),
+        ));
+    }
+    for id in pinned_ids(&refs)
+        .into_iter()
+        .filter(|id| !stems.contains(id))
+    {
+        let rel = repo.entry_rel(&id);
+        let deleted = sources.deleted.contains(&id);
+        if !(deleted || (!staged && tracked_here(repo, &rel).await?)) {
+            continue;
+        }
+        let place = id_ref(&id);
+        if pins_held_elsewhere(repo, &id).await? {
+            let state = if deleted {
+                "the staged change deletes"
+            } else {
+                "this checkout deletes"
+            };
+            findings.push(Finding::new(
+                Level::Warning,
+                place,
+                format!(
+                    "{state} entry {id}; its pin refs are kept because another branch or worktree still names them; commit the deletion, or undo it with `git restore --staged --worktree {rel}`"
+                ),
+            ));
+        } else if deleted {
+            findings.push(Finding::new(
+                Level::Error,
+                place,
+                format!(
+                    "the staged change deletes entry {id} but its pin ref still exists; restore it with `git restore --staged --worktree {rel}`"
+                ),
+            ));
+        } else {
+            findings.push(Finding::new(
+                Level::Error,
+                place,
+                format!("the entry file {rel} is missing but this branch tracks it; restore it with `git restore {rel}`"),
+            ));
+        }
+    }
+    findings.sort();
+    Ok(findings)
+}

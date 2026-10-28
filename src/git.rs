@@ -52,8 +52,14 @@ fn command_text(args: &[&str]) -> String {
 
 async fn spawn(mut command: Command, args: &[&str]) -> Result<Output, GitError> {
     debug!(command = %command_text(args), "git");
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let output = command.output().await.map_err(|source| GitError::Spawn { source })?;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = command
+        .output()
+        .await
+        .map_err(|source| GitError::Spawn { source })?;
     Ok(Output {
         success: output.status.success(),
         code: output.status.code(),
@@ -67,7 +73,10 @@ pub async fn repo_root(dir: &Utf8Path) -> Result<Utf8PathBuf, Error> {
     command.args(["-C", dir.as_str(), "rev-parse", "--show-toplevel"]);
     let output = spawn(command, &["rev-parse", "--show-toplevel"]).await?;
     if !output.success {
-        return Err(Error::NotARepository { dir: dir.to_owned(), stderr: output.stderr });
+        return Err(Error::NotARepository {
+            dir: dir.to_owned(),
+            stderr: output.stderr,
+        });
     }
     Ok(Utf8PathBuf::from(output.stdout.trim()))
 }
@@ -83,7 +92,9 @@ impl Git {
 
     pub async fn run(&self, args: &[&str]) -> Result<Output, GitError> {
         let mut command = Command::new(GIT);
-        command.args(["-C", self.root.as_str(), "--literal-pathspecs"]).args(args);
+        command
+            .args(["-C", self.root.as_str(), "--literal-pathspecs"])
+            .args(args);
         spawn(command, args).await
     }
 
@@ -92,29 +103,55 @@ impl Git {
         if output.success {
             Ok(output.stdout)
         } else {
-            Err(GitError::Failed { args: command_text(args), stderr: output.stderr })
+            Err(GitError::Failed {
+                args: command_text(args),
+                stderr: output.stderr,
+            })
         }
     }
 
     pub async fn head_sha(&self) -> Result<String, Error> {
-        let output = self.run(&["rev-parse", "--verify", "--quiet", "HEAD"]).await?;
-        if output.success { Ok(output.stdout.trim().to_owned()) } else { Err(Error::NoCommits) }
+        let output = self
+            .run(&["rev-parse", "--verify", "--quiet", "HEAD"])
+            .await?;
+        if output.success {
+            Ok(output.stdout.trim().to_owned())
+        } else {
+            Err(Error::NoCommits)
+        }
     }
 
     pub async fn commit_exists(&self, sha: &str) -> Result<bool, GitError> {
-        Ok(self.run(&["cat-file", "-e", &format!("{sha}^{{commit}}")]).await?.success)
+        Ok(self
+            .run(&["cat-file", "-e", &format!("{sha}^{{commit}}")])
+            .await?
+            .success)
     }
 
     pub async fn pin_refs(&self) -> Result<Vec<PinRef>, GitError> {
-        let text = self.out(&["for-each-ref", "--format=%(refname) %(objectname)", REF_PREFIX]).await?;
+        let text = self
+            .out(&[
+                "for-each-ref",
+                "--format=%(refname) %(objectname)",
+                REF_PREFIX,
+            ])
+            .await?;
         let mut refs = Vec::with_capacity(text.lines().count());
         for line in text.lines() {
-            let Some((name, sha)) = line.split_once(' ') else { continue };
-            let Some(rest) = name.strip_prefix(REF_PREFIX) else { continue };
+            let Some((name, sha)) = line.split_once(' ') else {
+                continue;
+            };
+            let Some(rest) = name.strip_prefix(REF_PREFIX) else {
+                continue;
+            };
             let mut parts = rest.split('/');
             let id = parts.next().unwrap_or_default().to_owned();
             let commit = parts.next().map(str::to_owned);
-            refs.push(PinRef { id, commit, sha: sha.to_owned() });
+            refs.push(PinRef {
+                id,
+                commit,
+                sha: sha.to_owned(),
+            });
         }
         Ok(refs)
     }
@@ -128,7 +165,9 @@ impl Git {
     }
 
     pub async fn delete_ref_checked(&self, name: &str, expected: &str) -> Result<(), GitError> {
-        self.out(&["update-ref", "-d", name, expected]).await.map(drop)
+        self.out(&["update-ref", "-d", name, expected])
+            .await
+            .map(drop)
     }
 
     pub async fn worktree_heads(&self) -> Result<Vec<WorktreeHead>, GitError> {
@@ -145,24 +184,42 @@ impl Git {
                 }
             }
             if let (Some(path), Some(head)) = (path, head) {
-                heads.push(WorktreeHead { path: Utf8PathBuf::from(path), head: head.to_owned() });
+                heads.push(WorktreeHead {
+                    path: Utf8PathBuf::from(path),
+                    head: head.to_owned(),
+                });
             }
         }
         Ok(heads)
     }
 
     pub async fn branch_tips(&self) -> Result<Vec<BranchTip>, GitError> {
-        let text = self.out(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"]).await?;
+        let text = self
+            .out(&[
+                "for-each-ref",
+                "--format=%(refname) %(objectname)",
+                "refs/heads",
+            ])
+            .await?;
         Ok(text
             .lines()
             .filter_map(|line| line.split_once(' '))
-            .map(|(name, sha)| BranchTip { name: name.to_owned(), sha: sha.to_owned() })
+            .map(|(name, sha)| BranchTip {
+                name: name.to_owned(),
+                sha: sha.to_owned(),
+            })
             .collect())
     }
 
     pub async fn all_revisions(&self) -> Result<Vec<String>, GitError> {
         let mut revisions: Vec<String> = Vec::new();
-        for sha in self.branch_tips().await?.into_iter().map(|tip| tip.sha).chain(self.worktree_heads().await?.into_iter().map(|w| w.head)) {
+        for sha in self
+            .branch_tips()
+            .await?
+            .into_iter()
+            .map(|tip| tip.sha)
+            .chain(self.worktree_heads().await?.into_iter().map(|w| w.head))
+        {
             if !revisions.contains(&sha) {
                 revisions.push(sha);
             }
@@ -180,7 +237,12 @@ impl Git {
             .into_iter()
             .filter(|tip| Some(&tip.name) != own_branch.as_ref())
             .map(|tip| tip.sha)
-            .chain(heads.into_iter().filter(|w| w.path != self.root).map(|w| w.head));
+            .chain(
+                heads
+                    .into_iter()
+                    .filter(|w| w.path != self.root)
+                    .map(|w| w.head),
+            );
         for sha in others {
             if !revisions.contains(&sha) {
                 revisions.push(sha);
@@ -189,7 +251,12 @@ impl Git {
         Ok(revisions)
     }
 
-    pub async fn revisions_naming(&self, rel_path: &str, commit: &str, revisions: &[String]) -> Result<bool, Error> {
+    pub async fn revisions_naming(
+        &self,
+        rel_path: &str,
+        commit: &str,
+        revisions: &[String],
+    ) -> Result<bool, Error> {
         for chunk in revisions.chunks(GREP_REVISIONS_PER_CALL) {
             let mut args: Vec<&str> = vec!["grep", "--quiet", "--fixed-strings", "-e", commit];
             args.extend(chunk.iter().map(String::as_str));
@@ -199,7 +266,11 @@ impl Git {
                 Some(0) => return Ok(true),
                 Some(1) => {}
                 _ => {
-                    return Err(GitError::Failed { args: "grep".to_owned(), stderr: output.stderr }.into());
+                    return Err(GitError::Failed {
+                        args: "grep".to_owned(),
+                        stderr: output.stderr,
+                    }
+                    .into());
                 }
             }
         }
@@ -207,13 +278,23 @@ impl Git {
     }
 
     pub async fn index_records(&self, scope: &str) -> Result<Vec<IndexRecord>, GitError> {
-        let text = self.out(&["ls-files", "--stage", "-z", "--", scope]).await?;
+        let text = self
+            .out(&["ls-files", "--stage", "-z", "--", scope])
+            .await?;
         let mut records = Vec::new();
         for item in text.split('\0').filter(|item| !item.is_empty()) {
-            let Some((meta, path)) = item.split_once('\t') else { continue };
+            let Some((meta, path)) = item.split_once('\t') else {
+                continue;
+            };
             let mut fields = meta.split(' ');
-            let (Some(mode), Some(sha)) = (fields.next(), fields.next()) else { continue };
-            records.push(IndexRecord { mode: mode.to_owned(), sha: sha.to_owned(), path: path.to_owned() });
+            let (Some(mode), Some(sha)) = (fields.next(), fields.next()) else {
+                continue;
+            };
+            records.push(IndexRecord {
+                mode: mode.to_owned(),
+                sha: sha.to_owned(),
+                path: path.to_owned(),
+            });
         }
         Ok(records)
     }
@@ -223,7 +304,9 @@ impl Git {
     }
 
     pub async fn common_dir(&self) -> Result<Utf8PathBuf, GitError> {
-        let text = self.out(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?;
+        let text = self
+            .out(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
+            .await?;
         Ok(Utf8PathBuf::from(text.trim()))
     }
 }

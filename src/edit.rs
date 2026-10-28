@@ -1,0 +1,212 @@
+use crate::check::{EntryContext, Level, entry_findings};
+use crate::config::Config;
+use crate::entry::{CommitSha, Entry, EntryId, Location, Validation};
+use crate::error::Error;
+use crate::lock::with_entry_lock;
+use crate::refs::{pin_ref, pinned_commits, reject_legacy_refs, tracked_version};
+use crate::repo::Repo;
+use crate::resolve::check_new_location;
+use crate::store::{
+    entry_path, find_entry, parse_entry, read_all, read_files, write_atomic, write_entry,
+};
+
+#[derive(Default)]
+pub struct Changes {
+    pub area: Option<String>,
+    pub priority: Option<i64>,
+    pub note: Option<String>,
+    pub blocked_by: Option<Vec<String>>,
+    pub locations: Option<Vec<String>>,
+}
+
+pub async fn edit_entry(repo: &Repo, id: &str, changes: &Changes) -> Result<Entry, Error> {
+    if changes.locations.is_some() {
+        reject_legacy_refs(repo).await?;
+    }
+    with_entry_lock(repo, id, edit_locked(repo, id, changes)).await
+}
+
+async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Entry, Error> {
+    let config = Config::load(&repo.dir).await?;
+    let current = find_entry(&repo.dir, id).await?;
+    if !current.seal_valid() {
+        return Err(Error::SealMismatch { id: id.to_owned() });
+    }
+    let patch_empty = changes.area.is_none()
+        && changes.priority.is_none()
+        && changes.note.is_none()
+        && changes.blocked_by.is_none();
+    if patch_empty && changes.locations.is_none() {
+        return Err(Error::NothingToEdit);
+    }
+    let locations: Option<Vec<Location>> = changes
+        .locations
+        .as_ref()
+        .map(|specs| specs.iter().map(|s| Location::parse(s)).collect());
+    let head = if locations.is_some() {
+        Some(repo.git.head_sha().await?)
+    } else {
+        None
+    };
+    let mut location_problems = Vec::new();
+    if let Some(locations) = &locations {
+        if locations.is_empty() {
+            location_problems.push("at least one location is required".to_owned());
+        }
+        for location in locations {
+            location_problems.extend(check_new_location(&repo.git, location).await?);
+        }
+    }
+    if !location_problems.is_empty() {
+        return Err(Error::CannotEdit {
+            problems: location_problems,
+        });
+    }
+    let mut edited = current.clone();
+    if let Some(area) = &changes.area {
+        edited.area.clone_from(area);
+    }
+    if let Some(priority) = changes.priority {
+        edited.priority = priority;
+    }
+    if let Some(note) = &changes.note {
+        edited.note.clone_from(note);
+    }
+    if let Some(blocked_by) = &changes.blocked_by {
+        edited.blocked_by = blocked_by.iter().map(EntryId::new).collect();
+    }
+    if let (Some(locations), Some(head)) = (locations, &head) {
+        edited.locations = locations;
+        edited.added_at_commit = CommitSha::new(head.clone());
+    }
+    let ids: Vec<EntryId> = read_all(&repo.dir)
+        .await
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
+    let options = Validation {
+        areas: Some(&config.areas),
+        ids: Some(&ids),
+        ignore_seal: false,
+    };
+    let sealed = edited.sealed();
+    let problems = sealed.validate(&options);
+    if !problems.is_empty() {
+        return Err(Error::CannotEdit { problems });
+    }
+    let path = entry_path(&repo.dir, id)?;
+    let backup = tokio::fs::read_to_string(&path)
+        .await
+        .map_err(|source| Error::Io {
+            path: path.clone(),
+            source,
+        })?;
+    write_entry(&repo.dir, &sealed).await?;
+    if head.is_some() && sealed.added_at_commit != current.added_at_commit {
+        if let Err(error) = pin_ref(repo, id, sealed.added_at_commit.as_str()).await {
+            write_atomic(&path, &backup).await?;
+            return Err(error);
+        }
+    }
+    Ok(sealed)
+}
+
+pub struct Adopted {
+    pub entry: Entry,
+    pub warnings: Vec<String>,
+}
+
+pub async fn adopt_entry(repo: &Repo, id: &str) -> Result<Adopted, Error> {
+    reject_legacy_refs(repo).await?;
+    with_entry_lock(repo, id, adopt_locked(repo, id)).await
+}
+
+fn identity_problems(entry: &Entry, tracked: Option<&Entry>, pinned: &[&str]) -> Vec<String> {
+    let mut problems = Vec::new();
+    if tracked.is_some_and(|t| entry.added != t.added) {
+        problems.push("added: cannot differ from the version tracked at HEAD".to_owned());
+    }
+    if !pinned.is_empty() {
+        if !pinned.contains(&entry.added_at_commit.as_str()) {
+            let shown: Vec<&str> = pinned
+                .iter()
+                .map(|c| c.get(..crate::entry::SHORT_SHA).unwrap_or(c))
+                .collect();
+            problems.push(format!(
+                "added_at_commit: must be one of the commits pinned for this entry ({})",
+                shown.join(", ")
+            ));
+        }
+    } else if tracked.is_some_and(|t| entry.added_at_commit != t.added_at_commit) {
+        problems.push("added_at_commit: cannot differ from the version tracked at HEAD".to_owned());
+    }
+    problems
+}
+
+async fn adopt_locked(repo: &Repo, id: &str) -> Result<Adopted, Error> {
+    let config = Config::load(&repo.dir).await?;
+    let path = entry_path(&repo.dir, id)?;
+    if !path.exists() {
+        return Err(Error::UnknownId { id: id.to_owned() });
+    }
+    let text = tokio::fs::read_to_string(&path)
+        .await
+        .map_err(|source| Error::Io {
+            path: path.clone(),
+            source,
+        })?;
+    let entry = parse_entry(&text).map_err(|message| Error::CannotAdopt {
+        id: id.to_owned(),
+        problems: vec![format!("cannot parse {id}.toml: {message}")],
+    })?;
+    let ids: Vec<EntryId> = read_files(&repo.dir)
+        .await
+        .into_iter()
+        .filter_map(|f| f.outcome.ok())
+        .map(|e| e.id)
+        .collect();
+    let refs = repo.git.pin_refs().await?;
+    let context = EntryContext {
+        areas: &config.areas,
+        ids: &ids,
+        refs: &refs,
+        ignore_seal: true,
+    };
+    let findings = entry_findings(repo, &entry, id, &context).await?;
+    let tracked = tracked_version(repo, &repo.entry_rel(id)).await?;
+    let pinned: Vec<&str> = pinned_commits(&refs, id).collect();
+    let has_errors = findings.iter().any(|(level, _)| *level == Level::Error);
+    let identity = if has_errors {
+        Vec::new()
+    } else {
+        identity_problems(&entry, tracked.as_ref(), &pinned)
+    };
+    let errors: Vec<String> = findings
+        .iter()
+        .filter(|(level, _)| *level == Level::Error)
+        .map(|(_, m)| m.clone())
+        .chain(identity)
+        .collect();
+    if !errors.is_empty() {
+        return Err(Error::CannotAdopt {
+            id: id.to_owned(),
+            problems: errors,
+        });
+    }
+    let mut warnings: Vec<String> = findings
+        .into_iter()
+        .filter(|(level, _)| *level == Level::Warning)
+        .map(|(_, m)| m)
+        .collect();
+    if tracked.is_none() && pinned.is_empty() {
+        warnings.push(
+            "neither tracked at HEAD nor pinned: id, added and added_at_commit could not be compared with anything"
+                .to_owned(),
+        );
+    }
+    let sealed = write_entry(&repo.dir, &entry).await?;
+    Ok(Adopted {
+        entry: sealed,
+        warnings,
+    })
+}

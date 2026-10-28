@@ -1,0 +1,538 @@
+use std::process::ExitCode;
+
+use camino::Utf8PathBuf;
+use clap::{Args, Parser, Subcommand};
+
+use crate::check::{Finding, Level, check_backlog};
+use crate::config::Config;
+use crate::dir::{ENV_PATH, locate_backlog_dir};
+use crate::edit::{Changes, adopt_entry, edit_entry};
+use crate::entry::entry_ref;
+use crate::error::Error;
+use crate::hook::{HookEnv, run_post, run_pre};
+use crate::ops::{NewEntry, create_entry, remove_entries};
+use crate::query::{
+    Needle, Query, parse_csv, parse_priorities, parse_sort, render_list, resolve_time,
+};
+use crate::refs::{RepairStatus, orphan_pin_refs, repair_refs};
+use crate::repo::Repo;
+use crate::show::{DEFAULT_CONTEXT, expand_entry};
+use crate::store::{find_entry, read_all};
+
+#[derive(Parser)]
+#[command(
+    name = "backlog",
+    version,
+    about = "A project backlog stored as one sealed file per entry"
+)]
+pub struct Cli {
+    #[arg(short, long, global = true, action = clap::ArgAction::Count, help = "Log diagnostics to stderr (repeat for more; RUST_LOG overrides)")]
+    pub verbose: u8,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Subcommand)]
+pub enum Command {
+    /// List entries
+    List(ListArgs),
+    /// Search entries by text
+    Search(SearchArgs),
+    /// Show an entry with the cited lines
+    Show(ShowArgs),
+    /// Add an entry
+    Create(CreateArgs),
+    /// Change an entry
+    Edit(EditArgs),
+    /// Remove entries
+    Rm(RmArgs),
+    /// Validate the backlog
+    Check(CheckArgs),
+    /// Delete pin refs that nothing names any more
+    GcRefs(DryArgs),
+    /// Recreate missing pin refs
+    RepairRefs(DryArgs),
+    /// Hook entry points called by git and Claude Code
+    #[command(subcommand, hide = true)]
+    Hook(HookCommand),
+}
+
+#[derive(Args)]
+pub struct FilterArgs {
+    /// Keep at most N entries
+    #[arg(short = 'n', long)]
+    pub limit: Option<i64>,
+    /// Comma-separated sort fields: priority, added, area, id; a `-` prefix reverses
+    #[arg(short = 's', long, allow_hyphen_values = true)]
+    pub sort: Option<String>,
+    #[arg(long)]
+    pub priority: Option<String>,
+    #[arg(long)]
+    pub area: Option<String>,
+    /// Prefix of added_at_commit
+    #[arg(long)]
+    pub commit: Option<String>,
+    /// A duration such as 7day, or a date; a bare date starts that local day
+    #[arg(long)]
+    pub since: Option<String>,
+    /// A duration, or a date; a bare date includes that whole local day
+    #[arg(long)]
+    pub until: Option<String>,
+    /// Substring of a location path; entries without locations never match
+    #[arg(long)]
+    pub path: Option<String>,
+    /// Print JSON
+    #[arg(short = 'r', long)]
+    pub raw: bool,
+}
+
+#[derive(Args)]
+pub struct ListArgs {
+    #[command(flatten)]
+    pub filters: FilterArgs,
+}
+
+#[derive(Args)]
+pub struct SearchArgs {
+    pub query: String,
+    /// Treat the query as a case-insensitive regular expression
+    #[arg(long)]
+    pub regex: bool,
+    #[command(flatten)]
+    pub filters: FilterArgs,
+}
+
+#[derive(Args)]
+pub struct ShowArgs {
+    pub id: String,
+    #[arg(short = 'A', long)]
+    pub after: Option<usize>,
+    #[arg(short = 'B', long)]
+    pub before: Option<usize>,
+    #[arg(short = 'C', long)]
+    pub context: Option<usize>,
+    #[arg(short = 'r', long)]
+    pub raw: bool,
+}
+
+#[derive(Args)]
+pub struct CreateArgs {
+    pub note: String,
+    /// path[:start[-end]], relative to the repository root
+    pub locations: Vec<String>,
+    #[arg(long)]
+    pub area: Option<String>,
+    #[arg(long)]
+    pub priority: Option<i64>,
+    #[arg(long)]
+    pub blocked_by: Option<String>,
+}
+
+#[derive(Args)]
+pub struct EditArgs {
+    pub id: String,
+    pub locations: Vec<String>,
+    #[arg(long)]
+    pub area: Option<String>,
+    #[arg(long)]
+    pub priority: Option<i64>,
+    #[arg(long, allow_hyphen_values = true)]
+    pub note: Option<String>,
+    #[arg(long)]
+    pub blocked_by: Option<String>,
+    /// Accept a file edited by hand (the user runs this, never an agent)
+    #[arg(long)]
+    pub adopt: bool,
+}
+
+#[derive(Args)]
+pub struct RmArgs {
+    pub ids: Vec<String>,
+}
+
+#[derive(Args)]
+pub struct CheckArgs {
+    /// Validate the version in the git index instead of the working tree
+    #[arg(long)]
+    pub staged: bool,
+    #[arg(short = 'r', long)]
+    pub raw: bool,
+}
+
+#[derive(Args)]
+pub struct DryArgs {
+    #[arg(long)]
+    pub dry: bool,
+}
+
+#[derive(Subcommand)]
+pub enum HookCommand {
+    /// Claude Code PreToolUse hook (payload on stdin)
+    Pre,
+    /// Claude Code PostToolUse hook (payload on stdin)
+    Post,
+    /// git pre-commit hook
+    PreCommit { backlog_rel: String },
+}
+
+fn current_dir() -> Result<Utf8PathBuf, Error> {
+    let cwd = std::env::current_dir().map_err(|source| Error::Io {
+        path: Utf8PathBuf::from("."),
+        source,
+    })?;
+    Utf8PathBuf::from_path_buf(cwd).map_err(|path| {
+        Error::usage(format!(
+            "the current directory is not UTF-8: {}",
+            path.display()
+        ))
+    })
+}
+
+fn backlog_dir() -> Result<Utf8PathBuf, Error> {
+    Ok(locate_backlog_dir(&current_dir()?))
+}
+
+async fn open_repo() -> Result<Repo, Error> {
+    Repo::open(&backlog_dir()?).await
+}
+
+fn print_json<T: serde::Serialize>(value: &T) -> Result<(), Error> {
+    let text = serde_json::to_string_pretty(value).map_err(|source| Error::Json { source })?;
+    println!("{text}");
+    Ok(())
+}
+
+fn build_query(filters: &FilterArgs, search: Option<(&str, bool)>) -> Result<Query, Error> {
+    let now = jiff::Timestamp::now();
+    let limit = match filters.limit {
+        None => None,
+        Some(n) => Some(
+            usize::try_from(n)
+                .map_err(|_| Error::usage(format!("limit must not be negative, got {n}")))?,
+        ),
+    };
+    Ok(Query {
+        limit,
+        sort: parse_sort(filters.sort.as_deref().unwrap_or_default())?,
+        priority: filters
+            .priority
+            .as_deref()
+            .map(parse_priorities)
+            .transpose()?,
+        area: filters.area.as_deref().map(parse_csv),
+        commit: filters.commit.clone(),
+        since: filters
+            .since
+            .as_deref()
+            .map(|v| resolve_time(v, now, false))
+            .transpose()?,
+        until: filters
+            .until
+            .as_deref()
+            .map(|v| resolve_time(v, now, true))
+            .transpose()?,
+        path: filters.path.clone(),
+        search: search
+            .map(|(query, regex)| Needle::new(query, regex))
+            .transpose()?,
+    })
+}
+
+async fn run_query(filters: &FilterArgs, search: Option<(&str, bool)>) -> Result<ExitCode, Error> {
+    let query = build_query(filters, search)?;
+    let entries = read_all(&backlog_dir()?).await;
+    let found = query.run(entries);
+    if filters.raw {
+        print_json(&found)?;
+    } else if !found.is_empty() {
+        println!("{}", render_list(&found));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn run_show(args: &ShowArgs) -> Result<ExitCode, Error> {
+    let repo = open_repo().await?;
+    let entry = find_entry(&repo.dir, &args.id).await?;
+    let before = args.before.or(args.context).unwrap_or(DEFAULT_CONTEXT);
+    let after = args.after.or(args.context).unwrap_or(DEFAULT_CONTEXT);
+    let expanded = expand_entry(&repo, entry, before, after).await?;
+    if args.raw {
+        print_json(&expanded.to_json()?)?;
+    } else {
+        println!("{}", expanded.render());
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn run_create(args: &CreateArgs) -> Result<ExitCode, Error> {
+    let area = args
+        .area
+        .as_deref()
+        .ok_or_else(|| Error::usage("--area is required"))?;
+    let priority = args
+        .priority
+        .ok_or_else(|| Error::usage("--priority is required"))?;
+    if args.locations.is_empty() {
+        return Err(Error::usage_with_help(
+            "at least one location is required",
+            "path[:start[-end]]",
+        ));
+    }
+    let blocked: Vec<String> = args
+        .blocked_by
+        .as_deref()
+        .map(parse_csv)
+        .unwrap_or_default();
+    let repo = open_repo().await?;
+    let id = create_entry(
+        &repo,
+        &NewEntry {
+            area,
+            priority,
+            blocked_by: &blocked,
+            note: &args.note,
+            locations: &args.locations,
+        },
+    )
+    .await?;
+    println!("{id}");
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn run_rm(args: &RmArgs) -> Result<ExitCode, Error> {
+    if args.ids.is_empty() {
+        return Err(Error::usage("at least one id is required"));
+    }
+    let repo = open_repo().await?;
+    for removed in remove_entries(&repo, &args.ids).await? {
+        println!("removed {}", removed.id);
+        if !removed.kept.is_empty() {
+            println!(
+                "  its pin refs are kept because another branch or worktree still names them: {}",
+                removed.kept.join(", ")
+            );
+            println!(
+                "  commit the deletion; `backlog check` only warns about it, and `backlog gc-refs` drops the refs once nothing names them"
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn run_edit(args: &EditArgs) -> Result<ExitCode, Error> {
+    let repo = open_repo().await?;
+    let given = args.area.is_some()
+        || args.priority.is_some()
+        || args.note.is_some()
+        || args.blocked_by.is_some();
+    if args.adopt {
+        if given || !args.locations.is_empty() {
+            return Err(Error::usage(
+                "--adopt cannot be combined with other options or locations",
+            ));
+        }
+        let adopted = adopt_entry(&repo, &args.id).await?;
+        for warning in &adopted.warnings {
+            eprintln!("warning: {warning}");
+        }
+        println!("adopted {}", args.id);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let changes = Changes {
+        area: args.area.clone(),
+        priority: args.priority,
+        note: args.note.clone(),
+        blocked_by: args.blocked_by.as_deref().map(parse_csv),
+        locations: (!args.locations.is_empty()).then(|| args.locations.clone()),
+    };
+    edit_entry(&repo, &args.id, &changes).await?;
+    println!("edited {}", args.id);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn print_findings(findings: &[Finding]) {
+    for finding in findings {
+        let level = match finding.level {
+            Level::Error => "error",
+            Level::Warning => "warning",
+        };
+        println!("{level}: {}: {}", finding.place, finding.message);
+    }
+    let (errors, warnings) = counts(findings);
+    println!("{errors} errors, {warnings} warnings");
+}
+
+fn counts(findings: &[Finding]) -> (usize, usize) {
+    let errors = findings.iter().filter(|f| f.level == Level::Error).count();
+    (errors, findings.len() - errors)
+}
+
+async fn run_check(args: &CheckArgs) -> Result<ExitCode, Error> {
+    let findings = check_backlog(&backlog_dir()?, args.staged).await;
+    if args.raw {
+        print_json(&findings)?;
+    } else {
+        print_findings(&findings);
+    }
+    Ok(if counts(&findings).0 > 0 {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+async fn run_gc_refs(args: &DryArgs) -> Result<ExitCode, Error> {
+    let repo = open_repo().await?;
+    let orphans = orphan_pin_refs(&repo).await?;
+    let verb = if args.dry { "would delete" } else { "deleted" };
+    for orphan in &orphans {
+        let name = entry_ref(&orphan.id, &orphan.commit);
+        if !args.dry {
+            repo.git.delete_ref(&name).await?;
+        }
+        println!("{verb} {name}");
+    }
+    println!("{verb} {} pin ref(s)", orphans.len());
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn run_repair_refs(args: &DryArgs) -> Result<ExitCode, Error> {
+    let repo = open_repo().await?;
+    let results = repair_refs(&repo, args.dry).await?;
+    let verb = if args.dry { "would create" } else { "created" };
+    for r in results.iter().filter(|r| r.status == RepairStatus::Created) {
+        println!("{verb} {}", entry_ref(&r.id, &r.commit));
+    }
+    for r in results
+        .iter()
+        .filter(|r| r.status == RepairStatus::Unrepairable)
+    {
+        println!(
+            "unrepairable: {} names commit {}, which is not in this clone",
+            r.id, r.commit
+        );
+    }
+    let count = |status| results.iter().filter(|r| r.status == status).count();
+    println!(
+        "{verb} {}, already fine {}, unrepairable {}",
+        count(RepairStatus::Created),
+        count(RepairStatus::Fine),
+        count(RepairStatus::Unrepairable)
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn read_stdin() -> Result<String, Error> {
+    use tokio::io::AsyncReadExt as _;
+    let mut text = String::new();
+    tokio::io::stdin()
+        .read_to_string(&mut text)
+        .await
+        .map_err(|source| Error::Io {
+            path: Utf8PathBuf::from("<stdin>"),
+            source,
+        })?;
+    Ok(text)
+}
+
+fn hook_failure(error: &crate::hook::HookError) -> ExitCode {
+    eprintln!("backlog hook failed: {error}");
+    ExitCode::FAILURE
+}
+
+async fn run_hook_pre() -> Result<ExitCode, Error> {
+    let input = read_stdin().await?;
+    let outcome = HookEnv::from_process().and_then(|env| run_pre(&input, &env));
+    match outcome {
+        Ok(Some(line)) => {
+            println!("{line}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Ok(None) => Ok(ExitCode::SUCCESS),
+        Err(error) => Ok(hook_failure(&error)),
+    }
+}
+
+async fn run_hook_post() -> Result<ExitCode, Error> {
+    let input = read_stdin().await?;
+    let handle = tokio::runtime::Handle::current();
+    let outcome = tokio::task::spawn_blocking(move || {
+        let env = HookEnv::from_process()?;
+        run_post(&input, &env, |dir| {
+            let findings = handle.block_on(check_backlog(dir, false));
+            Ok(findings
+                .into_iter()
+                .filter(|f| f.level == Level::Error)
+                .map(|f| format!("- {}: {}", f.place, f.message))
+                .collect())
+        })
+    })
+    .await
+    .map_err(|e| Error::usage(format!("hook task failed: {e}")))?;
+    match outcome {
+        Ok(Some(line)) => {
+            println!("{line}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Ok(None) => Ok(ExitCode::SUCCESS),
+        Err(error) => Ok(hook_failure(&error)),
+    }
+}
+
+async fn run_hook_pre_commit(backlog_rel: &str) -> Result<ExitCode, Error> {
+    let cwd = current_dir()?;
+    let top = crate::git::repo_root(&cwd).await?;
+    let git = crate::git::Git::new(top.clone());
+    let touched = git
+        .out(&["diff", "--cached", "--name-only", "--", backlog_rel])
+        .await?;
+    if touched.trim().is_empty() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let dir = top.join(backlog_rel);
+    if let Err(Error::TooOld { required, current }) = Config::load(&dir).await {
+        eprintln!(
+            "backlog: this repository requires backlog {required} or later (found {current}); skipping the backlog check. Run `backlog self update`."
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    let findings = check_backlog(&dir, true).await;
+    print_findings(&findings);
+    if counts(&findings).0 == 0 {
+        return Ok(ExitCode::SUCCESS);
+    }
+    eprintln!("backlog: the staged backlog changes failed the check; the commit was aborted");
+    eprintln!(
+        "  recover: a wrongly staged deletion or a hand-edited or broken entry file is undone with `git restore --staged --worktree <file>`, then redone through `backlog create|edit|rm`"
+    );
+    eprintln!(
+        "  to unstage every backlog change and keep the files as they are: git restore --staged {backlog_rel}"
+    );
+    eprintln!(
+        "  `backlog check --staged` repeats the check without committing; never recompute a seal, and run `backlog edit <id> --adopt` only when the user asks"
+    );
+    Ok(ExitCode::FAILURE)
+}
+
+pub async fn dispatch(command: &Command) -> Result<ExitCode, Error> {
+    match command {
+        Command::List(args) => run_query(&args.filters, None).await,
+        Command::Search(args) => run_query(&args.filters, Some((&args.query, args.regex))).await,
+        Command::Show(args) => run_show(args).await,
+        Command::Create(args) => run_create(args).await,
+        Command::Edit(args) => run_edit(args).await,
+        Command::Rm(args) => run_rm(args).await,
+        Command::Check(args) => run_check(args).await,
+        Command::GcRefs(args) => run_gc_refs(args).await,
+        Command::RepairRefs(args) => run_repair_refs(args).await,
+        Command::Hook(HookCommand::Pre) => run_hook_pre().await,
+        Command::Hook(HookCommand::Post) => run_hook_post().await,
+        Command::Hook(HookCommand::PreCommit { backlog_rel }) => {
+            run_hook_pre_commit(backlog_rel).await
+        }
+    }
+}
+
+pub const fn env_path_name() -> &'static str {
+    ENV_PATH
+}

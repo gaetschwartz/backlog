@@ -1,0 +1,292 @@
+use serde::Serialize;
+
+use crate::entry::{Entry, EntryId, Location, entry_ref};
+use crate::error::Error;
+use crate::query::{date_time_part, priority_label};
+use crate::repo::Repo;
+
+pub const DEFAULT_CONTEXT: usize = 3;
+const SHORT_SHA: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RefSource {
+    Pin,
+    Commit,
+    Head,
+}
+
+impl RefSource {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Pin => "pin",
+            Self::Commit => "commit",
+            Self::Head => "head",
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct ResolvedRef {
+    pub name: String,
+    pub sha: String,
+    pub source: RefSource,
+    pub notice: Option<String>,
+    pub behind: Option<u64>,
+}
+
+#[derive(Serialize)]
+pub struct Line {
+    pub n: usize,
+    pub text: String,
+    pub cited: bool,
+}
+
+#[derive(Serialize)]
+pub struct ExpandedLocation {
+    #[serde(flatten)]
+    pub location: Location,
+    pub changed_since: Option<bool>,
+    pub notice: Option<String>,
+    pub lines: Vec<Line>,
+}
+
+pub struct Expanded {
+    pub entry: Entry,
+    pub reference: ResolvedRef,
+    pub locations: Vec<ExpandedLocation>,
+}
+
+fn short(sha: &str) -> &str {
+    sha.get(..SHORT_SHA).unwrap_or(sha)
+}
+
+async fn resolve_ref(repo: &Repo, entry: &Entry) -> Result<ResolvedRef, Error> {
+    {
+        let commit = entry.added_at_commit.as_str();
+        let pin = entry_ref(entry.id.as_str(), commit);
+        let pinned = repo
+            .git
+            .run(&[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{pin}^{{commit}}"),
+            ])
+            .await?;
+        if pinned.success {
+            return Ok(ResolvedRef {
+                name: pin,
+                sha: pinned.stdout.trim().to_owned(),
+                source: RefSource::Pin,
+                notice: None,
+                behind: None,
+            });
+        }
+        let found = repo
+            .git
+            .run(&[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{commit}^{{commit}}"),
+            ])
+            .await?;
+        if found.success {
+            return Ok(ResolvedRef {
+                name: commit.to_owned(),
+                sha: found.stdout.trim().to_owned(),
+                source: RefSource::Commit,
+                notice: Some(format!("{pin} is missing; using added_at_commit")),
+                behind: None,
+            });
+        }
+    }
+    Ok(ResolvedRef {
+        name: "HEAD".to_owned(),
+        sha: repo.git.head_sha().await?,
+        source: RefSource::Head,
+        notice: Some("neither the pinned ref nor added_at_commit exists; showing HEAD, so the cited lines may have moved".to_owned()),
+        behind: None,
+    })
+}
+
+async fn expand_location(
+    repo: &Repo,
+    reference: &ResolvedRef,
+    location: &Location,
+    before: usize,
+    after: usize,
+) -> Result<ExpandedLocation, Error> {
+    let changed_since = match (reference.source, reference.behind) {
+        (RefSource::Head, _) => None,
+        (_, Some(0)) => Some(false),
+        _ => Some(
+            !repo
+                .git
+                .run(&[
+                    "diff",
+                    "--quiet",
+                    &reference.sha,
+                    "HEAD",
+                    "--",
+                    &location.path,
+                ])
+                .await?
+                .success,
+        ),
+    };
+    let mut expanded = ExpandedLocation {
+        location: location.clone(),
+        changed_since,
+        notice: None,
+        lines: Vec::new(),
+    };
+    let Some(start) = location.start else {
+        return Ok(expanded);
+    };
+    let blob = repo
+        .git
+        .run(&[
+            "cat-file",
+            "blob",
+            &format!("{}:{}", reference.sha, location.path),
+        ])
+        .await?;
+    if !blob.success {
+        expanded.notice = Some(format!(
+            "{} does not exist at {}",
+            location.path,
+            short(&reference.sha)
+        ));
+        return Ok(expanded);
+    }
+    let all: Vec<&str> = blob.stdout.lines().collect();
+    let total = all.len();
+    let last = location.end.unwrap_or(start);
+    let start_n = usize::try_from(start).unwrap_or(usize::MAX);
+    let last_n = usize::try_from(last).unwrap_or(0);
+    if start_n > total {
+        expanded.notice = Some(format!(
+            "the cited lines are beyond the end of the file ({total} lines)"
+        ));
+        return Ok(expanded);
+    }
+    let from = start_n.saturating_sub(before).max(1);
+    let to = total.min(last_n.saturating_add(after));
+    expanded.lines = (from..=to)
+        .map(|n| Line {
+            n,
+            text: all[n - 1].to_owned(),
+            cited: n >= start_n && n <= last_n,
+        })
+        .collect();
+    Ok(expanded)
+}
+
+pub async fn expand_entry(
+    repo: &Repo,
+    entry: Entry,
+    before: usize,
+    after: usize,
+) -> Result<Expanded, Error> {
+    let mut reference = resolve_ref(repo, &entry).await?;
+    if reference.source != RefSource::Head {
+        let count = repo
+            .git
+            .out(&["rev-list", "--count", &format!("{}..HEAD", reference.sha)])
+            .await?;
+        reference.behind = count.trim().parse().ok();
+    }
+    let mut locations = Vec::with_capacity(entry.locations.len());
+    for location in &entry.locations {
+        locations.push(expand_location(repo, &reference, location, before, after).await?);
+    }
+    Ok(Expanded {
+        entry,
+        reference,
+        locations,
+    })
+}
+
+impl Expanded {
+    pub fn to_json(&self) -> Result<serde_json::Value, Error> {
+        let mut value =
+            serde_json::to_value(&self.entry).map_err(|source| Error::Json { source })?;
+        let locations =
+            serde_json::to_value(&self.locations).map_err(|source| Error::Json { source })?;
+        let reference =
+            serde_json::to_value(&self.reference).map_err(|source| Error::Json { source })?;
+        if let Some(object) = value.as_object_mut() {
+            object.insert("locations".to_owned(), locations);
+            object.insert("ref".to_owned(), reference);
+        }
+        Ok(value)
+    }
+
+    pub fn render(&self) -> String {
+        let entry = &self.entry;
+        let provenance = match self.reference.source {
+            RefSource::Head => format!("HEAD ({})", short(&self.reference.sha)),
+            RefSource::Pin | RefSource::Commit => format!(
+                "{} ({}), {} commits behind HEAD",
+                self.reference.name,
+                short(&self.reference.sha),
+                self.reference.behind.unwrap_or(0)
+            ),
+        };
+        let mut lines: Vec<String> = vec![
+            format!(
+                "{}  {}  {}  {}",
+                entry.id,
+                priority_label(entry.priority),
+                entry.area,
+                date_time_part(entry.added)
+            ),
+            format!("ref: {provenance}"),
+        ];
+        if let Some(notice) = &self.reference.notice {
+            lines.push(format!("NOTICE: {notice}"));
+        }
+        if !entry.blocked_by.is_empty() {
+            lines.push(format!(
+                "blocked by: {}",
+                entry
+                    .blocked_by
+                    .iter()
+                    .map(EntryId::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        lines.push(String::new());
+        lines.push(entry.note.clone());
+        if self.locations.is_empty() {
+            lines.push(String::new());
+            lines.push("NOTICE: legacy entry without locations".to_owned());
+        }
+        for location in &self.locations {
+            lines.push(String::new());
+            lines.push(render_location(location));
+        }
+        lines.join("\n")
+    }
+}
+
+fn render_location(expanded: &ExpandedLocation) -> String {
+    let tag = match expanded.changed_since {
+        Some(true) => "  [file CHANGED since that commit]",
+        Some(false) => "  [file unchanged since that commit]",
+        None => "",
+    };
+    let mut out = format!("== {}{tag}", expanded.location.display());
+    if let Some(notice) = &expanded.notice {
+        out.push_str(&format!("\n  ! {notice}"));
+    }
+    let width = expanded.lines.last().map_or(1, |l| l.n.to_string().len());
+    for line in &expanded.lines {
+        let mark = if line.cited { '>' } else { ' ' };
+        out.push_str(&format!("\n{mark} {:>width$} | {}", line.n, line.text));
+    }
+    out
+}

@@ -17,9 +17,12 @@ const COMMIT_PATTERN: &str = "^([0-9a-f]{40}|[0-9a-f]{64})$";
 const SEAL_PATTERN: &str = "^[0-9a-f]{64}$";
 const LOCATION_SPEC_PATTERN: &str = r"^(?<path>.*):(?<start>\d+)(?:-(?<end>\d+))?$";
 
-static ID_SHAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(ID_PATTERN).expect("constant pattern is valid"));
-static COMMIT_SHAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(COMMIT_PATTERN).expect("constant pattern is valid"));
-static SEAL_SHAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(SEAL_PATTERN).expect("constant pattern is valid"));
+static ID_SHAPE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(ID_PATTERN).expect("constant pattern is valid"));
+static COMMIT_SHAPE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(COMMIT_PATTERN).expect("constant pattern is valid"));
+static SEAL_SHAPE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(SEAL_PATTERN).expect("constant pattern is valid"));
 static LOCATION_SPEC: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(LOCATION_SPEC_PATTERN).expect("constant pattern is valid"));
 
@@ -111,15 +114,27 @@ pub struct Location {
 
 impl Location {
     pub fn parse(spec: &str) -> Self {
-        let plain = || Self { path: spec.to_owned(), start: None, end: None };
-        let Some(captures) = LOCATION_SPEC.captures(spec) else { return plain() };
-        let Ok(start) = captures["start"].parse::<u64>() else { return plain() };
+        let plain = || Self {
+            path: spec.to_owned(),
+            start: None,
+            end: None,
+        };
+        let Some(captures) = LOCATION_SPEC.captures(spec) else {
+            return plain();
+        };
+        let Ok(start) = captures["start"].parse::<u64>() else {
+            return plain();
+        };
         let end = match captures.name("end").map(|m| m.as_str().parse::<u64>()) {
             None => None,
             Some(Ok(end)) => Some(end),
             Some(Err(_)) => return plain(),
         };
-        Self { path: captures["path"].to_owned(), start: Some(start), end }
+        Self {
+            path: captures["path"].to_owned(),
+            start: Some(start),
+            end,
+        }
     }
 
     pub fn display(&self) -> String {
@@ -219,15 +234,27 @@ impl Entry {
             problems.push(format!("schema: unknown schema {}", self.schema));
         }
         if !self.id.is_valid() {
-            problems.push(format!("id: must match {ID_PATTERN}, got {:?}", self.id.as_str()));
+            problems.push(format!(
+                "id: must match {ID_PATTERN}, got {:?}",
+                self.id.as_str()
+            ));
         }
         if !self.added_at_commit.is_full() {
-            problems.push(format!("added_at_commit: must match {COMMIT_PATTERN}, got {:?}", self.added_at_commit.as_str()));
+            problems.push(format!(
+                "added_at_commit: must match {COMMIT_PATTERN}, got {:?}",
+                self.added_at_commit.as_str()
+            ));
         }
         if self.area.is_empty() {
             problems.push("area: must be a non-empty string".to_owned());
-        } else if options.areas.is_some_and(|areas| !areas.contains(&self.area)) {
-            problems.push(format!("area: {} is not in the configured areas", self.area));
+        } else if options
+            .areas
+            .is_some_and(|areas| !areas.contains(&self.area))
+        {
+            problems.push(format!(
+                "area: {} is not in the configured areas",
+                self.area
+            ));
         }
         if !(PRIORITY_MIN..=PRIORITY_MAX).contains(&self.priority) {
             problems.push(format!(
