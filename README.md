@@ -419,9 +419,41 @@ also deletes the old subtree directory. Then commit.
   and fail open when it is missing.
 - Nothing is vendored into the repository any more: no subtree, no `tools/backlog-nu`.
 
-<!-- PARITY RESULTS -->
+## Parity with backlog-nu
 
-<!-- BINARY SIZES -->
+The Rust tool was checked against the Nushell tool on a migrated clone of a real repository (196 entries, 103 legacy and
+93 current): the same commands run on the original with the Nushell baseline and on the `backlog migrate`d copy with
+this binary, comparing parsed outputs, rendered text, exit codes and git refs. 515 cases, all equivalent:
+
+| Area | Cases | Result |
+|---|---|---|
+| `list` (every filter, sort, limit, `-r`, errors) | 78 | identical order, fields, text |
+| `search` (plain, `--regex`, filters, invalid regex) | 31 | identical |
+| `show` (context flags, `-r`, legacy entry, errors) | 23 | identical |
+| `check` clean, `-r`, `--staged` | 3 | identical |
+| `check` with injected defects (tampered seal, missing pin ref, bad location, range past EOF, directory with lines, unknown commit, unknown area/blocker, self blocker, bad priority, duplicate id, stray, symlink, unparseable file, deleted tracked entry, staged deletion, missing/empty config, renamed file, no repository, legacy flat ref; each case checked as `-r` findings and as text/exit code) | 60 | same findings, level and place; messages equal except parse-error wording |
+| `create` (all fields, multi-line/unicode notes, dash note, every refusal) | 37 | identical entries and refs, same exit codes |
+| `edit` (every field, repin, legacy entry, refusals, `--adopt` and its identity checks) | 44 | identical results |
+| `rm` (one, many, unknown, refs kept by another branch), `gc-refs`, `repair-refs`, legacy flat refs | 23 | identical |
+| Claude guard `pre` (shell, edit tools, Serena, `replace_in_files` scopes) | 208 | identical decisions |
+| Claude `post` (once-only advice, session state) and git pre-commit hook | 4 | identical |
+| `BACKLOG_PATH`, upward discovery | 4 | identical |
+
+Deliberate differences: messages say `backlog` instead of `just backlog`; `edit` prints `edited <id>`; `-r` is JSON;
+the dates in `list`/`show` use each instant's real UTC offset (Nushell applies today's offset, so 23 of the 196 entries
+list one day earlier there); a note is truncated at a character boundary. See `docs/design.md`.
+
+Wall time on the 196 entries (median of several runs, release build): `list` 0.41 s (Nushell) vs 0.014 s; `check`
+2.7 s vs 0.15 s; `search` 0.29 s vs 0.012 s.
+
+## Binary size
+
+| Build | Size (x86_64-unknown-linux-gnu, stripped, LTO) |
+|---|---|
+| default (includes the `backlog migrate` reader) | 8.96 MB |
+| `--no-default-features` (no NUON reader) | 6.17 MB |
+
+Other targets are built by the release workflow only; they could not be built on the development machine.
 
 ## CI and releases
 
