@@ -1,0 +1,91 @@
+use camino::Utf8Path;
+use toml_edit::{DocumentMut, Item, Table, value};
+
+use super::change::{Change, FeaturePlan};
+use super::error::InitError;
+use super::files::{self, FileMode};
+use crate::config::{Config, Install};
+use crate::dir::CONFIG_FILE;
+use crate::error::Error;
+use crate::version::Version;
+
+const KEY_INSTALL: &str = "install";
+const KEY_MIN_VERSION: &str = "min_version";
+const KEY_GIT_HOOK: &str = "git_hook";
+const KEY_CLAUDE_HOOK: &str = "claude_hook";
+const KEY_SKILL: &str = "skill";
+const KEY_JUSTFILE: &str = "justfile";
+
+fn install_pairs(install: &Install) -> [(&'static str, bool); 4] {
+    [
+        (KEY_GIT_HOOK, install.git_hook),
+        (KEY_CLAUDE_HOOK, install.claude_hook),
+        (KEY_SKILL, install.skill),
+        (KEY_JUSTFILE, install.justfile),
+    ]
+}
+
+fn set_install(doc: &mut DocumentMut, install: &Install) {
+    if let Some(Item::Table(table)) = doc.get_mut(KEY_INSTALL) {
+        for (key, enabled) in install_pairs(install) {
+            table[key] = value(enabled);
+        }
+        return;
+    }
+    let mut table = Table::new();
+    for (key, enabled) in install_pairs(install) {
+        table[key] = value(enabled);
+    }
+    doc[KEY_INSTALL] = Item::Table(table);
+}
+
+pub fn plan(
+    dir: &Utf8Path,
+    install: &Install,
+    min_version: Version,
+    areas_if_new: Option<&[String]>,
+) -> Result<FeaturePlan, Error> {
+    let path = dir.join(CONFIG_FILE);
+    let Some(text) =
+        files::read_optional(&path).map_err(|e| Error::wrap("cannot read the config", e))?
+    else {
+        let Some(areas) = areas_if_new else {
+            return Err(Error::MissingConfig { path });
+        };
+        let mut config = Config::new(areas.to_vec(), min_version);
+        let problems = config.problems();
+        if !problems.is_empty() {
+            return Err(Error::ConfigInvalid {
+                label: "the areas".to_owned(),
+                problems,
+            });
+        }
+        config.install = Some(install.clone());
+        let detail = format!("areas: {}", areas.join(", "));
+        let change = Change::write(&path, config.render()?, FileMode::Regular, false);
+        return Ok(FeaturePlan::with_changes(vec![change]).with_detail(detail));
+    };
+    let config = Config::parse(&text, path.as_str())?;
+    let installed = config.install.as_ref() == Some(install);
+    let versioned = config.min_version.is_some();
+    if installed && versioned {
+        return Ok(FeaturePlan::up_to_date());
+    }
+    let mut doc: DocumentMut = text.parse().map_err(|source| {
+        Error::wrap(
+            "cannot edit the config",
+            InitError::ConfigEdit {
+                path: path.clone(),
+                source,
+            },
+        )
+    })?;
+    if !installed {
+        set_install(&mut doc, install);
+    }
+    if !versioned {
+        doc[KEY_MIN_VERSION] = value(min_version.to_string());
+    }
+    let change = Change::write(&path, doc.to_string(), FileMode::Regular, true);
+    Ok(FeaturePlan::with_changes(vec![change]))
+}
