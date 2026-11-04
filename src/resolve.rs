@@ -9,17 +9,16 @@ pub async fn resolve_location(
     location: &Location,
 ) -> Result<Vec<String>, Error> {
     let spec = format!("{rev}:{}", location.path);
-    let kind = git.run(&["cat-file", "-t", &spec]).await?;
-    if !kind.success {
+    let Some(kind) = git.object_type(&spec).await? else {
         return Ok(vec![format!("{}: not found at {label}", location.path)]);
-    }
+    };
     let Some(start) = location.start else {
         return Ok(Vec::new());
     };
-    if kind.stdout.trim() != "blob" {
+    if kind != "blob" {
         return Ok(vec![format!("{}: line numbers need a file", location.path)]);
     }
-    let text = git.out(&["cat-file", "blob", &spec]).await?;
+    let text = git.blob_at(&spec).await?;
     let total = text.lines().count() as u64;
     let last = location.end.unwrap_or(start);
     if last > total {

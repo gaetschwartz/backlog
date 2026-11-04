@@ -213,18 +213,13 @@ async fn worktree_sources(repo: &Repo) -> Result<Sources, Error> {
 async fn tracked_here(repo: &Repo, rel: &str) -> Result<bool, Error> {
     if repo
         .git
-        .run(&["cat-file", "-e", &format!("HEAD:{rel}")])
+        .object_type(&format!("HEAD:{rel}"))
         .await?
-        .success
+        .is_some()
     {
         return Ok(true);
     }
-    Ok(!repo
-        .git
-        .out(&["ls-files", "--stage", "--", rel])
-        .await?
-        .trim()
-        .is_empty())
+    Ok(repo.git.index_contains(repo.scope(), rel).await?)
 }
 
 fn full_text(error: &Error) -> String {

@@ -1,9 +1,13 @@
+use std::collections::HashSet;
 use std::process::Stdio;
+use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use tokio::process::Command;
+use tokio::sync::Mutex;
 use tracing::debug;
 
+use crate::batch::Batch;
 use crate::entry::REF_PREFIX;
 use crate::error::{Error, GitError};
 
@@ -21,6 +25,8 @@ pub struct Output {
 #[derive(Clone, Debug)]
 pub struct Git {
     root: Utf8PathBuf,
+    batch: Arc<Batch>,
+    index_paths: Arc<Mutex<Option<Arc<HashSet<String>>>>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,8 +88,12 @@ pub async fn repo_root(dir: &Utf8Path) -> Result<Utf8PathBuf, Error> {
 }
 
 impl Git {
-    pub const fn new(root: Utf8PathBuf) -> Self {
-        Self { root }
+    pub fn new(root: Utf8PathBuf) -> Self {
+        Self {
+            batch: Arc::new(Batch::new(root.clone())),
+            index_paths: Arc::default(),
+            root,
+        }
     }
 
     pub fn root(&self) -> &Utf8Path {
@@ -123,9 +133,38 @@ impl Git {
 
     pub async fn commit_exists(&self, sha: &str) -> Result<bool, GitError> {
         Ok(self
-            .run(&["cat-file", "-e", &format!("{sha}^{{commit}}")])
+            .object_type(&format!("{sha}^{{commit}}"))
             .await?
-            .success)
+            .is_some())
+    }
+
+    pub async fn object_type(&self, spec: &str) -> Result<Option<String>, GitError> {
+        if let Some(answer) = self.batch.object_type(spec).await {
+            return Ok(answer);
+        }
+        let output = self.run(&["cat-file", "-t", spec]).await?;
+        Ok(output.success.then(|| output.stdout.trim().to_owned()))
+    }
+
+    pub async fn blob_at(&self, spec: &str) -> Result<String, GitError> {
+        if let Some(text) = self.batch.blob(spec).await {
+            return Ok(text);
+        }
+        self.out(&["cat-file", "blob", spec]).await
+    }
+
+    pub async fn index_contains(&self, scope: &str, path: &str) -> Result<bool, GitError> {
+        let mut cached = self.index_paths.lock().await;
+        if cached.is_none() {
+            let text = self.out(&["ls-files", "-z", "--", scope]).await?;
+            let paths: HashSet<String> = text
+                .split('\0')
+                .filter(|item| !item.is_empty())
+                .map(str::to_owned)
+                .collect();
+            *cached = Some(Arc::new(paths));
+        }
+        Ok(cached.as_ref().is_some_and(|paths| paths.contains(path)))
     }
 
     pub async fn pin_refs(&self) -> Result<Vec<PinRef>, GitError> {
@@ -300,7 +339,7 @@ impl Git {
     }
 
     pub async fn blob(&self, sha: &str) -> Result<String, GitError> {
-        self.out(&["cat-file", "blob", sha]).await
+        self.blob_at(sha).await
     }
 
     pub async fn common_dir(&self) -> Result<Utf8PathBuf, GitError> {
