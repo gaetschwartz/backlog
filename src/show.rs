@@ -56,6 +56,7 @@ pub struct Expanded {
     pub entry: Entry,
     pub reference: ResolvedRef,
     pub locations: Vec<ExpandedLocation>,
+    pub blocks: Vec<EntryId>,
 }
 
 fn short(sha: &str) -> &str {
@@ -188,6 +189,7 @@ async fn expand_location(
 pub async fn expand_entry(
     repo: &Repo,
     entry: Entry,
+    blocks: Vec<EntryId>,
     before: usize,
     after: usize,
 ) -> Result<Expanded, Error> {
@@ -207,6 +209,7 @@ pub async fn expand_entry(
         entry,
         reference,
         locations,
+        blocks,
     })
 }
 
@@ -221,6 +224,10 @@ impl Expanded {
         if let Some(object) = value.as_object_mut() {
             object.insert("locations".to_owned(), locations);
             object.insert("ref".to_owned(), reference);
+            object.insert(
+                "blocks".to_owned(),
+                serde_json::to_value(&self.blocks).map_err(|source| Error::Json { source })?,
+            );
         }
         Ok(value)
     }
@@ -250,15 +257,20 @@ impl Expanded {
             lines.push(format!("NOTICE: {notice}"));
         }
         if !entry.blocked_by.is_empty() {
+            lines.push(format!("blocked by: {}", join_ids(&entry.blocked_by)));
+        }
+        if !self.blocks.is_empty() {
+            lines.push(format!("blocks: {}", join_ids(&self.blocks)));
+        }
+        if let Some(resolution) = &entry.resolution {
             lines.push(format!(
-                "blocked by: {}",
-                entry
-                    .blocked_by
-                    .iter()
-                    .map(EntryId::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                "resolved: {} at {}",
+                date_time_part(resolution.resolved),
+                resolution.resolved_at_commit.short()
             ));
+            if let Some(note) = &resolution.note {
+                lines.push(format!("resolution: {note}"));
+            }
         }
         lines.push(String::new());
         lines.push(entry.note.clone());
@@ -272,6 +284,13 @@ impl Expanded {
         }
         lines.join("\n")
     }
+}
+
+fn join_ids(ids: &[EntryId]) -> String {
+    ids.iter()
+        .map(EntryId::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn render_location(expanded: &ExpandedLocation) -> String {

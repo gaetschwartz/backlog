@@ -8,7 +8,7 @@ pub const MIGRATE_HINT: &str =
     "run `backlog migrate` once to convert them to one ref per pinned commit";
 pub const ID_HINT: &str = "ids are letters, digits, `_` and `-`, and do not start with `-`";
 pub const CHECK_HINT: &str = "run `check` for details";
-pub const SEAL_GUIDANCE: &str = "entries are changed only through `backlog create|edit|rm`; agents must never recompute a seal or run `--adopt` unless the user asks; if the user hand-edited, they run `backlog edit <id> --adopt`";
+pub const SEAL_GUIDANCE: &str = "entries are changed only through `backlog create|edit|resolve|reopen|rm`; agents must never recompute a seal or run `--adopt` unless the user asks; if the user hand-edited, they run `backlog edit <id> --adopt`";
 
 #[oopsie::oopsie]
 pub enum GitError {

@@ -27,6 +27,15 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
   rewrites only its own file on the latest schema. `check` warns about outdated schemas, never errors. `.config.toml`
   has its own `schema` (missing = 1); `areas` is read as closed `tags` plus `tags_required = 1`. `locations` may be empty only for entries migrated from the legacy schema 1 (the
   show output flags them); `create` and an edit that passes locations require at least one.
+- **Resolve instead of remove**: finished work is `resolve`d (`status`, `resolved`, `resolved_at_commit` = `HEAD`, optional
+  `resolution` note, all sealed) so the history and the pin refs stay; `rm` is for mistakes. `list`/`search` default to
+  open entries (`--resolved`, `--all`). The model is `Option<Resolution>`, so an open entry cannot carry stray fields.
+  Resolving or reopening is idempotent: the second call is a notice and writes nothing. Several ids are handled one by
+  one, each reported, so a failure does not undo the rest.
+- **Dependencies are a query over `blocked_by`**: nothing reverse is stored. `blocks:` in `show` and the `rm` dependents
+  warning scan all entries; `--ready` / `--blocked` treat a resolved blocker as not blocking and a missing id as blocking;
+  `check` runs a depth-first search for cycles (ids sorted, each cycle rotated to its smallest id, reported once) and
+  reports them as errors. Self-references are already rejected per entry.
 - **Migrate**: `backlog migrate [--dry-run] [-r]` always exists; only the NUON step in front of it is behind
   `legacy-migrate`. It plans first (config change, entries to upgrade / already current / skipped) and applies per file under
   the entry lock with an atomic write, re-reading and re-classifying inside the lock. Entries are classified with the
@@ -50,7 +59,7 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
 reporter prints the cause chain and `help` lines), `entry` (ids, commits, locations), `schema` (`v1` frozen, `v2` latest: entry type, validation, seal, read-verify-upgrade), `vocab` (tag vocabulary, normalisation), `tags` (the `tags` command), `store` (read/write entries,
 atomic writes), `git` (tokio subprocess wrapper), `repo` (git root + backlog dir relative path), `lock`, `conc`
 (bounded concurrency), `refs` (pin ref maintenance: gc, repair, unpin), `resolve` (location resolution at a commit),
-`check`, `ops` (create, rm), `edit` (edit, adopt), `query` (filters, sort, time parsing, list rendering), `show`,
+`check`, `ops` (create, rm), `edit` (edit, adopt), `lifecycle` (resolve, reopen), `deps` (blockers, dependents, cycles), `query` (filters, sort, time parsing, list rendering), `show`,
 `guard` + `hook` + `fingerprint` (Claude Code hooks), `init` (repository setup), `selfcmd` (`self install|update`),
 `migrate` (`backlog migrate`: config chain, entry upgrade; `legacy` and `nuon` behind `legacy-migrate` for NUON repositories), `cli` (clap), `report` (error rendering), `main`.
 

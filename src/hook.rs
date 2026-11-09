@@ -11,8 +11,8 @@ use crate::dir::{self, backlog_dir};
 use crate::fingerprint::{Fingerprint, FingerprintError, backlog_fingerprint, sha256_hex};
 use crate::guard::{classify_bash, is_entry_path, named_enum, real_path, scope_includes_entries};
 
-pub const DENY_REASON: &str = "backlog entries are sealed: change them only with `backlog create`, `backlog edit <id>` or `backlog rm <id>`; never edit an entry file directly and never recompute a seal";
-pub const POST_GUIDANCE: &str = "This is advisory: no tool call failed because of it, and `backlog ...` keeps working. `backlog check` prints the full report. For a damaged or missing entry file, restore it with `git restore <file>`, then redo the change through `backlog create|edit|rm`. A message that only names a pin ref is repaired with `backlog repair-refs` (missing ref) or `backlog gc-refs` (stale ref). Never recompute a seal, and never run `backlog edit <id> --adopt` unless the user asks.";
+pub const DENY_REASON: &str = "backlog entries are sealed: change them only with `backlog create`, `backlog edit <id>`, `backlog resolve <id>`, `backlog reopen <id>` or `backlog rm <id>`; never edit an entry file directly and never recompute a seal";
+pub const POST_GUIDANCE: &str = "This is advisory: no tool call failed because of it, and `backlog ...` keeps working. `backlog check` prints the full report. For a damaged or missing entry file, restore it with `git restore <file>`, then redo the change through `backlog create|edit|resolve|reopen|rm`. A message that only names a pin ref is repaired with `backlog repair-refs` (missing ref) or `backlog gc-refs` (stale ref). Never recompute a seal, and never run `backlog edit <id> --adopt` unless the user asks.";
 
 const ENV_PROJECT_DIR: &str = "CLAUDE_PROJECT_DIR";
 const ENV_TMPDIR: &str = "TMPDIR";

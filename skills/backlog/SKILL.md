@@ -1,12 +1,12 @@
 ---
 name: backlog
-description: Use the project backlog (the backlog command line). Use when you find a bug, data loss, stale doc or shortcut worth recording; before touching a part of the code, to see what is already recorded; when work finishes an entry; or when a backlog check or hook reports a problem. The backlog lists outstanding work only, one sealed file per entry.
+description: Use the project backlog (the backlog command line). Use when you find a bug, data loss, stale doc or shortcut worth recording; before touching a part of the code, to see what is already recorded; when work finishes an entry; or when a backlog check or hook reports a problem. The backlog lists outstanding work, one sealed file per entry; finished work is resolved, not deleted.
 ---
 <!-- managed by backlog init -->
 
 # Backlog
 
-`backlog/` lists outstanding work only: one sealed `<id>.toml` file per entry. Every entry cites code locations and pins
+`backlog/` lists work to do: one sealed `<id>.toml` file per entry. Every entry cites code locations and pins
 the commit it was written against. Run every operation through the `backlog` command; never edit, move or delete an
 entry file yourself.
 
@@ -26,7 +26,8 @@ holding a `.config.toml` found upward from the current directory, or `$BACKLOG_P
   `backlog list --path <dir>` (matches structured location paths only, so it misses an entry that names a path in its
   note alone). Read an entry with `backlog show <id>`.
 - **You find a defect:** run `backlog tags` to see the allowed tags, then record it at once with `create`. See "What you may add".
-- **You finish work an entry describes:** `backlog rm <id>` the moment it is genuinely done.
+- **You finish work an entry describes:** `backlog resolve <id> --note "what was done"` the moment it is genuinely done. `rm` is only for entries recorded by mistake.
+- **Choosing what to work on:** `backlog list --ready` shows open entries with no open blocker.
 - **A check or hook message mentions the backlog:** see "Recovering".
 
 ## Commands
@@ -34,9 +35,12 @@ holding a `.config.toml` found upward from the current directory, or `$BACKLOG_P
 ```
 backlog create --tags A,B --priority N [--blocked-by IDS] "note" path[:start[-end]]...
 backlog edit ID [--tags A,B] [--priority N] [--note TEXT] [--blocked-by IDS] [LOCATION...]
-backlog list [-n N] [-s FIELDS] [--priority 1,2] [--tag a,b] [--commit SHA] [--since D] [--until D] [--path TEXT] [-r]
+backlog list [-n N] [-s FIELDS] [--priority 1,2] [--tag a,b] [--commit SHA] [--since D] [--until D] [--path TEXT]
+             [--resolved | --all | --ready | --blocked] [-r]
 backlog search QUERY [--regex] [same flags as list]
 backlog show ID [-A N] [-B N] [-C N] [-r]
+backlog resolve ID... [--note TEXT]
+backlog reopen ID...
 backlog rm ID...
 backlog tags [-r]
 backlog check [--staged] [-r]
@@ -52,6 +56,12 @@ backlog gc-refs [--dry]
   `HEAD`. `--blocked-by ""` clears the list. `--tags` replaces the whole tag set.
 - `list` and `search` sort with `-s` (`priority`, `added`, `id`; a `-` prefix reverses; default `priority,added`).
   `-r` prints JSON for filtering: `backlog list -r | jq '.[] | select(.priority == 1)'`.
+- `list` and `search` show open entries only. `--resolved` shows only resolved ones, `--all` both. `--ready` lists open
+  entries with no open blocker, `--blocked` open entries with at least one open (or missing) blocker; they apply to open
+  entries only and cannot be combined with `--resolved` or `--all`. A resolved blocker does not block.
+- `resolve` marks entries resolved (several ids at once; each is reported, a failure on one does not stop the others),
+  records the time and `HEAD`, and keeps the note sealed with the entry. Resolving a resolved entry is a no-op notice.
+  `reopen` undoes it. `show` prints the resolution and `blocks:` (the entries that list this one in `blocked_by`).
 - `backlog tags` lists the allowed tags (a closed set, or free names of lowercase letters, digits, `_` and `-`) and how many an entry needs; `create` fails when `--tags` is missing or outside the set. `--priority` is an integer from 1 (highest) to 5.
 - `backlog self update`, `backlog init` and `backlog migrate` change the installation or the repository setup; run them
   only when the user asks. `migrate` is the only tool that re-seals entries on a schema upgrade: never recompute or
@@ -71,9 +81,11 @@ Write one entry per problem. The note says what is wrong and what it costs. Cite
 
 ## Keeping entries true
 
-- **Delete an entry outright the moment it is done** (`backlog rm <id>`). Do not tick it, strike it through or move it
-  to a resolved section: git history records what was fixed, the backlog records what is not.
-- Delete an entry that turns out to be wrong or no longer true, and say so in your report.
+- **Resolve an entry the moment it is done** (`backlog resolve <id> --note "..."`). Do not tick it, strike it through,
+  edit its note to say "done" or delete it: resolving keeps the history and hides it from the default `list`.
+- `backlog rm <id>` only removes an entry recorded by mistake or that turns out to be wrong; say so in your report. `rm`
+  warns when other entries still list it in `blocked_by`: fix those with `backlog edit <id> --blocked-by ...`.
+- Do not use `--blocked-by` to build a loop: `check` reports a dependency cycle as an error.
 - Rewrite an entry that is only partly fixed so it describes just what remains (`backlog edit <id> --note "..."`).
   Passing locations replaces the whole list.
 - Commit the entry changes with the work that caused them.
@@ -99,8 +111,10 @@ it never blocks a command, and the command line keeps working.
 | `N entries on schema 1, run backlog migrate` (warning) | Some entries are on an older schema. Reading works; changing an entry upgrades just that file. Tell the user; `backlog migrate` (`--dry-run` previews it) is theirs to run, and entries it skips because their seal does not verify are theirs to review. |
 | `legacy pin ref` | The repository still has refs from the Nushell tool. Tell the user to run `backlog migrate` once. |
 | `not an entry file` or `symlink` | A stray or linked file sits in the backlog directory. Name it to the user instead of deleting it; the user decides. |
-| `location: ...` | A cited path or range no longer resolves at the pinned commit. Fix it with `backlog edit <id> <location>...`, or `rm` the entry if it is obsolete. |
+| `blocked_by: dependency cycle a -> b -> a` | Entries block each other. Break the loop with `backlog edit <id> --blocked-by ...`. |
+| `blocked_by: unknown id ...` | An entry lists a blocker that no longer exists (often a removed entry). `backlog edit <id> --blocked-by ...` with the remaining ids. |
+| `location: ...` | A cited path or range no longer resolves at the pinned commit. Fix it with `backlog edit <id> <location>...`, or `resolve` / `rm` the entry if it is obsolete. |
 | a pre-commit rejection | `backlog check --staged` repeats it. Undo a wrong staged deletion or a hand edit with `git restore --staged --worktree <file>`; unstage all backlog changes with `git restore --staged backlog`. Then redo the change through the command line. |
 
-`backlog rm` prints `removed <id>`, and a notice when other branches still pin the entry. After a successful `rm` the
-entry is gone; do not repeat it.
+`backlog resolve` prints `resolved <id>`; `backlog rm` prints `removed <id>`, and a notice when other branches still pin the entry. After a successful `rm` the
+entry is gone; do not repeat it. A resolved entry stays on disk and its pin refs are kept.

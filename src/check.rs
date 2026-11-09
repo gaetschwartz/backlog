@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::conc::{GIT_CONCURRENCY, map_concurrent};
 use crate::config::Config;
+use crate::deps::find_cycles;
 use crate::dir::{CONFIG_FILE, ENTRY_EXTENSION};
 use crate::entry::{EntryId, entry_ref, id_ref};
 use crate::error::{Error, MIGRATE_HINT};
@@ -359,6 +360,23 @@ async fn gather(repo: &Repo, sources: Sources, staged: bool) -> Result<Vec<Findi
             Level::Error,
             id.as_str(),
             "id is used by more than one entry",
+        ));
+    }
+    let loaded: Vec<Entry> = sources
+        .files
+        .iter()
+        .filter_map(|f| f.outcome.as_ref().ok().cloned())
+        .collect();
+    for cycle in find_cycles(&loaded) {
+        let path: Vec<&str> = cycle.iter().map(EntryId::as_str).collect();
+        findings.push(Finding::new(
+            Level::Error,
+            path[0],
+            format!(
+                "blocked_by: dependency cycle {} -> {}",
+                path.join(" -> "),
+                path[0]
+            ),
         ));
     }
     for legacy in legacy_refs(&all_refs) {

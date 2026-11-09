@@ -25,7 +25,17 @@ create *args:
 edit *args:
   backlog edit "$@"
 
-# remove entries
+# mark entries resolved
+[no-cd, positional-arguments]
+resolve *args:
+  backlog resolve "$@"
+
+# reopen resolved entries
+[no-cd, positional-arguments]
+reopen *args:
+  backlog reopen "$@"
+
+# remove entries recorded by mistake
 [no-cd, positional-arguments]
 rm *args:
   backlog rm "$@"

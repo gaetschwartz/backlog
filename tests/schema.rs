@@ -185,6 +185,21 @@ fn a_mutation_upgrades_only_the_touched_file() {
 }
 
 #[test]
+fn resolving_a_v1_entry_rewrites_it_as_schema_2() {
+    let f = fixture(CONFIG_V2);
+    f.v1("aaaaaa", "ingest", "first");
+    ok(f.path(), &["resolve", "aaaaaa", "--note", "done"]);
+    let written = std::fs::read_to_string(f.file("aaaaaa")).expect("read");
+    assert!(written.starts_with("schema = 2\n"));
+    assert!(!written.contains("area"));
+    let listed = json(f.path(), &["list", "--resolved", "-r"]);
+    assert_eq!(listed[0]["status"], "resolved");
+    assert_eq!(listed[0]["resolution"], "done");
+    assert_eq!(listed[0]["tags"], serde_json::json!(["ingest"]));
+    assert_eq!(ok(f.path(), &["check"]), "0 errors, 0 warnings\n");
+}
+
+#[test]
 fn adopt_writes_the_latest_schema() {
     let f = fixture(CONFIG_V2);
     let text = f.v1("aaaaaa", "ingest", "first");

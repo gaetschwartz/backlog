@@ -1,9 +1,11 @@
 use std::cmp::Ordering;
+use std::collections::HashSet;
 
 use jiff::{SignedDuration, Timestamp, civil, tz::TimeZone};
 use regex::Regex;
 
-use crate::entry::{PRIORITY_MAX, PRIORITY_MIN};
+use crate::deps::{has_open_blocker, resolved_ids};
+use crate::entry::{EntryId, PRIORITY_MAX, PRIORITY_MIN};
 use crate::error::Error;
 use crate::schema::Entry;
 
@@ -266,8 +268,34 @@ impl Needle {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StatusScope {
+    #[default]
+    Open,
+    Resolved,
+    All,
+}
+
+impl StatusScope {
+    const fn admits(self, entry: &Entry) -> bool {
+        match self {
+            Self::Open => entry.resolution.is_none(),
+            Self::Resolved => entry.resolution.is_some(),
+            Self::All => true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Readiness {
+    Ready,
+    Blocked,
+}
+
 #[derive(Default)]
 pub struct Query {
+    pub scope: StatusScope,
+    pub readiness: Option<Readiness>,
     pub limit: Option<usize>,
     pub sort: Vec<SortSpec>,
     pub priority: Option<Vec<i64>>,
@@ -280,10 +308,15 @@ pub struct Query {
 }
 
 impl Query {
-    fn keeps(&self, entry: &Entry) -> bool {
-        self.priority
-            .as_ref()
-            .is_none_or(|set| set.contains(&entry.priority))
+    fn keeps(&self, entry: &Entry, resolved: &HashSet<EntryId>) -> bool {
+        self.scope.admits(entry)
+            && self.readiness.is_none_or(|wanted| {
+                (wanted == Readiness::Blocked) == has_open_blocker(entry, resolved)
+            })
+            && self
+                .priority
+                .as_ref()
+                .is_none_or(|set| set.contains(&entry.priority))
             && self
                 .tags
                 .as_ref()
@@ -307,7 +340,11 @@ impl Query {
     }
 
     pub fn run(&self, entries: Vec<Entry>) -> Vec<Entry> {
-        let mut found: Vec<Entry> = entries.into_iter().filter(|e| self.keeps(e)).collect();
+        let resolved = resolved_ids(&entries);
+        let mut found: Vec<Entry> = entries
+            .into_iter()
+            .filter(|e| self.keeps(e, &resolved))
+            .collect();
         let mut specs = self.sort.clone();
         if !specs.iter().any(|s| s.field == SortField::Id) {
             specs.push(SortSpec {
@@ -378,13 +415,17 @@ pub fn render_list(entries: &[Entry]) -> String {
             Some((first, rest)) => format!("{} (+{})", first.display(), rest.len()),
         };
         let date = date_part(entry.added);
+        let state = entry.resolution.as_ref().map_or_else(String::new, |r| {
+            format!("  [resolved {}]", date_part(r.resolved))
+        });
         blocks.push(format!(
-            "{}  {}  {}  {}  {}\n    {}",
+            "{}  {}  {}  {}  {}{}\n    {}",
             entry.id,
             priority_label(entry.priority),
             tags_label(&entry.tags),
             date,
             place,
+            state,
             one_line(&entry.note)
         ));
     }

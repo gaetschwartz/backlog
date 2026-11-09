@@ -5,16 +5,19 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::check::{Finding, Level, check_backlog};
 use crate::config::Config;
+use crate::deps::blocks;
 use crate::dir::{ENV_PATH, locate_backlog_dir};
 use crate::edit::{Changes, adopt_entry, edit_entry};
 use crate::entry::entry_ref;
 use crate::error::Error;
 use crate::hook::{HookEnv, run_post, run_pre};
+use crate::lifecycle::{Outcome, Transition, reopen_entries, resolve_entries};
 use crate::ops::{NewEntry, create_entry, remove_entries};
 use crate::query::{
-    Needle, Query, parse_csv, parse_priorities, parse_sort, render_list, resolve_time,
+    Needle, Query, Readiness, StatusScope, parse_csv, parse_priorities, parse_sort, render_list,
+    resolve_time,
 };
-use crate::refs::{RepairStatus, orphan_pin_refs, repair_refs};
+use crate::refs::{RepairStatus, orphan_pin_refs, reject_legacy_refs, repair_refs};
 use crate::repo::Repo;
 use crate::show::{DEFAULT_CONTEXT, expand_entry};
 use crate::store::{find_entry, read_all};
@@ -44,7 +47,11 @@ pub enum Command {
     Create(CreateArgs),
     /// Change an entry
     Edit(EditArgs),
-    /// Remove entries
+    /// Mark entries resolved (they stay in the backlog, hidden from `list` by default)
+    Resolve(ResolveArgs),
+    /// Reopen resolved entries
+    Reopen(IdsArgs),
+    /// Remove entries (for mistakes; finished work is resolved)
     Rm(RmArgs),
     /// List the tag vocabulary
     Tags(TagsArgs),
@@ -91,6 +98,18 @@ pub struct FilterArgs {
     /// Substring of a location path; entries without locations never match
     #[arg(long)]
     pub path: Option<String>,
+    /// Only resolved entries (the default is open entries only)
+    #[arg(long, conflicts_with_all = ["all", "ready", "blocked"])]
+    pub resolved: bool,
+    /// Open and resolved entries
+    #[arg(long, conflicts_with_all = ["resolved", "ready", "blocked"])]
+    pub all: bool,
+    /// Open entries without an open blocker
+    #[arg(long, conflicts_with = "blocked")]
+    pub ready: bool,
+    /// Open entries with at least one open or missing blocker
+    #[arg(long)]
+    pub blocked: bool,
     /// Print JSON
     #[arg(short = 'r', long)]
     pub raw: bool,
@@ -168,6 +187,19 @@ pub struct TagsArgs {
 }
 
 #[derive(Args)]
+pub struct ResolveArgs {
+    pub ids: Vec<String>,
+    /// What was done; stored sealed with the entry
+    #[arg(long, allow_hyphen_values = true)]
+    pub note: Option<String>,
+}
+
+#[derive(Args)]
+pub struct IdsArgs {
+    pub ids: Vec<String>,
+}
+
+#[derive(Args)]
 pub struct RmArgs {
     pub ids: Vec<String>,
 }
@@ -233,7 +265,19 @@ fn build_query(filters: &FilterArgs, search: Option<(&str, bool)>) -> Result<Que
                 .map_err(|_| Error::usage(format!("limit must not be negative, got {n}")))?,
         ),
     };
+    let scope = match (filters.resolved, filters.all) {
+        (true, _) => StatusScope::Resolved,
+        (_, true) => StatusScope::All,
+        (false, false) => StatusScope::Open,
+    };
+    let readiness = match (filters.ready, filters.blocked) {
+        (true, _) => Some(Readiness::Ready),
+        (_, true) => Some(Readiness::Blocked),
+        (false, false) => None,
+    };
     Ok(Query {
+        scope,
+        readiness,
         limit,
         sort: parse_sort(filters.sort.as_deref().unwrap_or_default())?,
         priority: filters
@@ -280,7 +324,8 @@ async fn run_show(args: &ShowArgs) -> Result<ExitCode, Error> {
     let entry = find_entry(&repo.dir, &args.id).await?;
     let before = args.before.or(args.context).unwrap_or(DEFAULT_CONTEXT);
     let after = args.after.or(args.context).unwrap_or(DEFAULT_CONTEXT);
-    let expanded = expand_entry(&repo, entry, before, after).await?;
+    let dependents = blocks(&read_all(&repo.dir).await, &entry.id);
+    let expanded = expand_entry(&repo, entry, dependents, before, after).await?;
     if args.raw {
         print_json(&expanded.to_json()?)?;
     } else {
@@ -328,6 +373,13 @@ async fn run_rm(args: &RmArgs) -> Result<ExitCode, Error> {
     let repo = open_repo().await?;
     for removed in remove_entries(&repo, &args.ids).await? {
         println!("removed {}", removed.id);
+        if !removed.dependents.is_empty() {
+            eprintln!(
+                "warning: {} still lists {} in blocked_by; `backlog check` will report the dangling blocker until they are edited",
+                removed.dependents.join(", "),
+                removed.id
+            );
+        }
         if !removed.kept.is_empty() {
             println!(
                 "  its pin refs are kept because another branch or worktree still names them: {}",
@@ -339,6 +391,48 @@ async fn run_rm(args: &RmArgs) -> Result<ExitCode, Error> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn report_outcomes(outcomes: &[Outcome], done: &str, already: &str) -> ExitCode {
+    let mut failed = false;
+    for outcome in outcomes {
+        match &outcome.result {
+            Ok(Transition::Applied) => println!("{done} {}", outcome.id),
+            Ok(Transition::Unchanged) => println!("{} is already {already}", outcome.id),
+            Err(error) => {
+                failed = true;
+                crate::report::print(error);
+            }
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+async fn run_resolve(args: &ResolveArgs) -> Result<ExitCode, Error> {
+    if args.ids.is_empty() {
+        return Err(Error::usage("at least one id is required"));
+    }
+    if args.note.as_deref().is_some_and(|n| n.trim().is_empty()) {
+        return Err(Error::usage("--note must not be empty"));
+    }
+    let repo = open_repo().await?;
+    reject_legacy_refs(&repo).await?;
+    let outcomes = resolve_entries(&repo, &args.ids, args.note.as_deref()).await;
+    Ok(report_outcomes(&outcomes, "resolved", "resolved"))
+}
+
+async fn run_reopen(args: &IdsArgs) -> Result<ExitCode, Error> {
+    if args.ids.is_empty() {
+        return Err(Error::usage("at least one id is required"));
+    }
+    let repo = open_repo().await?;
+    reject_legacy_refs(&repo).await?;
+    let outcomes = reopen_entries(&repo, &args.ids).await;
+    Ok(report_outcomes(&outcomes, "reopened", "open"))
 }
 
 async fn run_tags(args: &TagsArgs) -> Result<ExitCode, Error> {
@@ -535,7 +629,7 @@ async fn run_hook_pre_commit(backlog_rel: &str) -> Result<ExitCode, Error> {
     }
     eprintln!("backlog: the staged backlog changes failed the check; the commit was aborted");
     eprintln!(
-        "  recover: a wrongly staged deletion or a hand-edited or broken entry file is undone with `git restore --staged --worktree <file>`, then redone through `backlog create|edit|rm`"
+        "  recover: a wrongly staged deletion or a hand-edited or broken entry file is undone with `git restore --staged --worktree <file>`, then redone through `backlog create|edit|resolve|reopen|rm`"
     );
     eprintln!(
         "  to unstage every backlog change and keep the files as they are: git restore --staged {backlog_rel}"
@@ -553,6 +647,8 @@ pub async fn dispatch(command: &Command) -> Result<ExitCode, Error> {
         Command::Show(args) => run_show(args).await,
         Command::Create(args) => run_create(args).await,
         Command::Edit(args) => run_edit(args).await,
+        Command::Resolve(args) => run_resolve(args).await,
+        Command::Reopen(args) => run_reopen(args).await,
         Command::Rm(args) => run_rm(args).await,
         Command::Tags(args) => run_tags(args).await,
         Command::Check(args) => run_check(args).await,

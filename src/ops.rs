@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use jiff::Timestamp;
 
 use crate::config::Config;
+use crate::deps::dependents_of;
 use crate::entry::{CommitSha, EntryId, Location, is_valid_id};
 use crate::error::Error;
 use crate::lock::with_entry_lock;
@@ -35,7 +36,7 @@ pub fn missing_tags(config: &Config, given: usize) -> Error {
     )
 }
 
-fn whole_second_now() -> Timestamp {
+pub(crate) fn whole_second_now() -> Timestamp {
     Timestamp::from_second(Timestamp::now().as_second()).unwrap_or_else(|_| Timestamp::now())
 }
 
@@ -104,6 +105,7 @@ pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<EntryId, Er
 pub struct Removed {
     pub id: String,
     pub kept: Vec<String>,
+    pub dependents: Vec<String>,
 }
 
 async fn verify_removable(repo: &Repo, id: &str) -> Result<(), Error> {
@@ -137,8 +139,14 @@ pub async fn remove_entries(repo: &Repo, ids: &[String]) -> Result<Vec<Removed>,
         verify_removable(repo, id).await?;
     }
     reject_legacy_refs(repo).await?;
+    let entries = read_all(&repo.dir).await;
+    let going: Vec<EntryId> = ids.iter().map(EntryId::new).collect();
     let mut removed = Vec::with_capacity(ids.len());
     for id in ids {
+        let dependents = dependents_of(&entries, &EntryId::new(id), &going)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
         let kept = with_entry_lock(repo, id, async {
             verify_removable(repo, id).await?;
             let kept = unpin_unheld(repo, id).await?;
@@ -152,6 +160,7 @@ pub async fn remove_entries(repo: &Repo, ids: &[String]) -> Result<Vec<Removed>,
         removed.push(Removed {
             id: id.clone(),
             kept,
+            dependents,
         });
     }
     Ok(removed)

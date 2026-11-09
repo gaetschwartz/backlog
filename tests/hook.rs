@@ -576,7 +576,7 @@ fn a_hand_edit_is_reported_with_the_guidance_and_only_once() {
     for needle in [
         format!("{id}.toml: seal: does not match"),
         "git restore <file>".to_owned(),
-        "backlog create|edit|rm".to_owned(),
+        "backlog create|edit|resolve|reopen|rm".to_owned(),
         "Never recompute a seal".to_owned(),
         "--adopt".to_owned(),
         "backlog repair-refs".to_owned(),

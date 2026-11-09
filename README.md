@@ -23,9 +23,12 @@ backlog init            # inside a git repository
 backlog create --tags ingest --priority 2 "note text" crates/mail/src/idle.rs:123-321 README.md
 backlog edit ID [--tags A,B] [--priority N] [--note TEXT] [--blocked-by IDS] [LOCATION...]
 backlog edit ID --adopt
-backlog list [-n N] [-s FIELDS] [--priority 1,2] [--tag a,b] [--commit SHA] [--since D] [--until D] [--path TEXT] [-r]
+backlog list [-n N] [-s FIELDS] [--priority 1,2] [--tag a,b] [--commit SHA] [--since D] [--until D] [--path TEXT]
+             [--resolved | --all | --ready | --blocked] [-r]
 backlog search QUERY [--regex] [same flags as list]
 backlog show ID [-A N] [-B N] [-C N] [-r]
+backlog resolve ID... [--note TEXT]
+backlog reopen ID...
 backlog rm ID...
 backlog tags [-r]
 backlog check [--staged] [-r]
@@ -57,6 +60,21 @@ A note or query that starts with a dash goes after a double dash: `backlog creat
   bare date (`2026-10-05`) means the whole local day: `--since` starts at 00:00 and `--until` ends at 23:59:59.
   `--tag a,b` keeps entries carrying any of the tags, and `search` also matches tags. `--path` is a substring of a location path (entries without locations never match); `--commit` is a prefix of
   `added_at_commit`. Times display in local time.
+- **Open and resolved.** `list` and `search` show open entries only. `--resolved` shows only resolved entries and `--all`
+  both (resolved lines end with `[resolved DATE]`). `--ready` keeps open entries with no open blocker, `--blocked` open
+  entries with at least one blocker that is open or missing (a dangling id also stays a `check` error). A resolved blocker
+  does not block. `--ready` and `--blocked` only make sense for open entries, so they conflict with each other and with
+  `--resolved` and `--all`, as do `--resolved` and `--all`; clap reports a usage error. Both combine with every other filter.
+- **`resolve`** marks entries resolved: it sets `status = "resolved"`, `resolved` (now), `resolved_at_commit` (`HEAD`) and,
+  with `--note`, `resolution`, then re-seals and rewrites the file on the latest schema under the per-entry lock. Pin refs
+  are kept. Several ids are processed in turn and each outcome is printed (`resolved <id>`, `<id> is already resolved` for a
+  no-op that rewrites nothing, or an error on stderr); the exit status is non-zero if any id failed, and the others are
+  still applied. **`reopen`** clears the resolution and sets the entry back to open. **`rm`** is for entries recorded by
+  mistake: it warns on stderr when other entries still list the removed id in `blocked_by` (they then show a dangling
+  blocker error in `check`) and removes it anyway.
+- **Dependencies.** `blocked_by` is stored; the reverse is not. `show` prints `blocks: x, y` by scanning every entry
+  (`show -r` has a `blocks` array), and `check` reports a `blocked_by` cycle as an error naming its ids in order
+  (`a -> b -> a`), once per cycle.
 - **`-r` / `--raw`** prints the filtered, sorted and limited records (or the check findings) as JSON on stdout, nothing on
   stderr: `backlog list -r | jq '.[] | select(.priority == 1)'`.
 - **`show`** prints each location with line numbers, the cited lines marked `>`, and `-A`/`-B`/`-C` lines of context
@@ -70,7 +88,7 @@ A note or query that starts with a dash goes after a double dash: `backlog creat
 
 - the config (`.config.toml`, required, not sealed) and every entry;
 - the seal of every entry;
-- file name against id, id uniqueness, `blocked_by` targets, tags (charset, configured vocabulary, `tags_required`);
+- file name against id, id uniqueness, `blocked_by` targets (unknown ids, and cycles with the ids in order), tags (charset, configured vocabulary, `tags_required`);
 - a warning, never an error, for every entry still on an older schema (`N entries on schema 1, run `backlog migrate``) and for an older config;
 - that the backlog directory holds only `<id>.toml` files and `.config.toml`: any other `*.toml` file (a hidden file, a
   name that is not an id) is an error naming the file, and a symlinked entry is an error;
@@ -188,7 +206,7 @@ binary is refused with a hint to run `backlog self update`.
 `seal` is the lowercase hex SHA-256 of the compact JSON of the entry without `seal`: fields in a fixed order
 (`schema, id, added, added_at_commit, tags, priority, locations, note, blocked_by, status, resolved, resolved_at_commit, resolution`; the last three are omitted while the entry is open). Entries on an older schema keep the seal formula of their own schema, which is verified before the entry is upgraded in memory. It covers values, not file
 formatting, so reformatting or reordering keys keeps it valid, and any value change breaks it. Entries are changed only
-through `backlog create|edit|rm`. A hand edit is re-accepted only through `backlog edit <id> --adopt`, which the user
+through `backlog create|edit|resolve|reopen|rm`. A hand edit is re-accepted only through `backlog edit <id> --adopt`, which the user
 runs. **Agents must never read, copy or recompute a seal, and never run `--adopt` unless the user asks.**
 
 `--adopt` cannot change what the repository vouches for. When the entry is tracked at `HEAD` it cannot change `added`;
@@ -209,6 +227,7 @@ belong to a branch, so an id can have several refs, one per commit that some bra
   `<backlog dir>/<id>.toml` naming that commit. The current checkout does not count, since it stops tracking the file once
   the removal is committed. It prints `removed <id>` per entry and, when refs were kept, which ones and why; commit the
   deletion, and `gc-refs` drops the refs once nothing names them.
+- `resolve` and `reopen` leave the refs alone: a resolved entry keeps its pin.
 - `show` reads from `refs/backlog/<id>/<added_at_commit>`, else `added_at_commit`, else `HEAD` with a prominent notice.
 - A new id is never one that has any ref.
 
@@ -235,7 +254,7 @@ entry. `--dry` creates nothing.
 ### Writes and locks
 
 An entry file is written to a hidden temporary file beside it and renamed over the original, so a crash never leaves a
-truncated entry. `create`, `edit`, `edit --adopt` and `rm` hold a per-entry lock for the whole read-modify-write: an
+truncated entry. `create`, `edit`, `edit --adopt`, `resolve`, `reopen` and `rm` hold a per-entry lock for the whole read-modify-write: an
 atomic `mkdir` of `<git common dir>/backlog/locks/<id>.lock` (outside the backlog directory, shared by all worktrees),
 taken before the entry is read. A second command waits briefly and then fails with a message naming the holder. A lock
 whose process is gone, or that is stale, is broken.
