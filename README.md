@@ -99,8 +99,10 @@ Each location gets one status:
   middle was edited keeps its span, a range with a deleted end shrinks to the surviving lines, and an edited line is reported at
   the place between its unchanged neighbours.
 - `deleted`: the lines are gone; the commit that removed them is named.
-- `file-deleted`: the file is gone or moved out; the commit that removed it is named, and the destination when some of its
-  lines survive elsewhere.
+- `file-deleted`: the file is gone or moved out; the commit that removed it is named (the first deletion after the pinned
+  commit), and the destination when some of its lines survive elsewhere.
+- `error`: this one location cannot be translated (its path is missing at the pinned commit, its range is past the end of
+  the file, git failed). The reason is printed, the other locations still print, and the exit status is 1.
 
 A location without a line range (a whole file or a directory) is translated by path only, following git's rename detection.
 
@@ -109,11 +111,12 @@ $ backlog locate a1b2c3
 a1b2c3  src/a.rs:25  unchanged -> src/b.rs:26 (moved)
 a1b2c3  src/a.rs:30  modified -> src/b.rs:31 (edited in 0f3e9d2a; the entry may be stale)
 a1b2c3  src/a.rs:20  deleted by 7c41be09
+a1b2c3  src/gone.rs:3  error: src/gone.rs does not exist at its pinned commit 4747cce6
 ```
 
 `-r` prints an array with one object per entry (`id`, `pinned`, `head`, `locations`); each location has `index`, `old`
-(`path`, `start`, `end`), `status` (`unchanged`, `modified`, `deleted`, `file-deleted`), `new` (same shape, when any),
-`commit` (when any) and `approximate`. When the pinned commit is not an ancestor of `HEAD` (rewritten history) the
+(`path`, `start`, `end`), `status` (`unchanged`, `modified`, `deleted`, `file-deleted`, `error`), `new` (same shape, when any),
+`commit` (when any), `message` (the reason, for `error` only) and `approximate`. When the pinned commit is not an ancestor of `HEAD` (rewritten history) the
 translation falls back to a tree diff, every result has `approximate: true`, and no line-removing commit is named. An entry
 whose pinned commit is missing from the clone is an error naming the id. Resolved entries can be located too.
 

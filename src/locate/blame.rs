@@ -22,6 +22,42 @@ fn parse_header(line: &str) -> Option<(String, u64, u64)> {
     Some((sha.to_owned(), there, pinned))
 }
 
+pub fn unquote_c(name: &str) -> Option<String> {
+    let Some(inner) = name.strip_prefix('"').and_then(|n| n.strip_suffix('"')) else {
+        return Some(name.to_owned());
+    };
+    let mut bytes = Vec::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            let mut buf = [0; 4];
+            bytes.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            continue;
+        }
+        let escaped = chars.next()?;
+        bytes.push(match escaped {
+            'a' => 0x07,
+            'b' => 0x08,
+            'f' => 0x0c,
+            'n' => b'\n',
+            'r' => b'\r',
+            't' => b'\t',
+            'v' => 0x0b,
+            '\\' => b'\\',
+            '"' => b'"',
+            '0'..='3' => {
+                let mut value = escaped.to_digit(8)?;
+                for _ in 0..2 {
+                    value = value * 8 + chars.next()?.to_digit(8)?;
+                }
+                u8::try_from(value).ok()?
+            }
+            _ => return None,
+        });
+    }
+    String::from_utf8(bytes).ok()
+}
+
 pub fn parse_porcelain(text: &str) -> Vec<BlameLine> {
     let mut lines = Vec::new();
     let mut header: Option<(String, u64, u64)> = None;
@@ -37,7 +73,7 @@ pub fn parse_porcelain(text: &str) -> Vec<BlameLine> {
                 });
             }
         } else if let Some(name) = line.strip_prefix("filename ") {
-            name.clone_into(&mut filename);
+            filename = unquote_c(name).unwrap_or_else(|| name.to_owned());
         } else if let Some(parsed) = parse_header(line) {
             header = Some(parsed);
         }
@@ -103,6 +139,22 @@ mod tests {
         format!(
             "{HEAD} 7 5 2\nauthor x\nsummary 3333333333333333333333333333333333333333 1 1\nfilename sub/b.txt\n\tline 5\n{HEAD} 8 6\nfilename sub/b.txt\n\tline 6\n{OLD} 22 20 1\nfilename a.txt\n\tline 20\n"
         )
+    }
+
+    #[test]
+    fn unquotes_git_c_style_names() {
+        assert_eq!(unquote_c("plain/a.txt").as_deref(), Some("plain/a.txt"));
+        assert_eq!(
+            unquote_c(r#""a\"b\tc\\d\ne""#).as_deref(),
+            Some("a\"b\tc\\d\ne")
+        );
+        assert_eq!(
+            unquote_c(r#""dir sp/\303\251 f.txt""#).as_deref(),
+            Some("dir sp/\u{e9} f.txt")
+        );
+        assert_eq!(unquote_c(r#""bad\q""#), None);
+        assert_eq!(unquote_c(r#""\377""#), None);
+        assert_eq!(unquote_c(r#""trunc\"#), Some(r#""trunc\"#.to_owned()));
     }
 
     #[test]

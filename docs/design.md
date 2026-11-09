@@ -72,13 +72,17 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
   there means lines replaced the old ones (`modified`, reporting the gap), no gap means `deleted`; a file with no
   surviving line at all is `deleted` (or `file-deleted` when the path is gone from `HEAD`), never guessed. The commit named
   for `modified` and `deleted` is the child of the last-seen commit on `git rev-list --ancestry-path --parents`
-  toward `HEAD`; for `file-deleted` it is `git log --diff-filter=D <pinned>..HEAD -- <path>`. A moved-away file whose
+  toward `HEAD`; for `file-deleted` it is the oldest commit of `git log --reverse --diff-filter=D <pinned>..HEAD -- <path>`. A moved-away file whose
   surviving lines (found by `-C`) are under half of the original is `file-deleted` with those lines' file as destination,
   except for locations whose own lines survive. Path-only locations use `git diff -M --name-status -z`: a rename gives the new path, a directory
   follows its files when all of them were renamed under one directory.
-  **Fallback** when the pinned commit is not an ancestor of `HEAD`: the same rename table plus `git diff -U0 -M <pinned> HEAD
-  -- <old> <new>`; the hunk headers (`@@ -a,b +c,d @@`, parsed by one function) shift the lines, lines inside a hunk's old
+  **Fallback** when the pinned commit is not an ancestor of `HEAD`: the same rename table plus `git diff -U0 -M -w <pinned> HEAD
+  -- <old> <new>` (`-w` like the blame, so whitespace-only edits agree); the hunk headers (`@@ -a,b +c,d @@`, parsed by one function) shift the lines, lines inside a hunk's old
   side are gone, and everything is flagged `approximate`.
+  Every git call runs with `core.quotepath=false`; the names still C-quoted by git (tab, quote, backslash, newline) are decoded
+  by one function. A location that cannot be translated is reported as status `error` with a `message`, and does not stop
+  the entry's other locations (exit status 1 for `locate`; `show --now` prints the line and succeeds). Whether the pinned
+  commit is an ancestor of `HEAD` is `git merge-base --is-ancestor`: exit 1 means no, any other failure is an error.
   Limits: rename and copy detection are git heuristics (a file rewritten past git's similarity threshold is a delete plus
   an add and is reported as such), `-w` makes whitespace-only edits count as unchanged, only committed history is
   considered (the working tree is ignored), and in merge-heavy history the removing commit is the first child found

@@ -25,7 +25,7 @@ holding a `.config.toml` found upward from the current directory, or `$BACKLOG_P
 - **Before touching a part of the code:** `backlog search <text>` (matches note, location paths, id and tags) and
   `backlog list --path <dir>` (matches structured location paths only, so it misses an entry that names a path in its
   note alone). Read an entry with `backlog show <id>`.
-- **An old entry cites lines you are about to act on:** run `backlog locate <id>` (or `backlog show <id> --now`) first. It maps each cited location to where it is at `HEAD` (`unchanged`, `modified`, `deleted`, `file-deleted`, with the commit that changed it); trust `modified` and `approximate` results less, and re-read the code.
+- **An old entry cites lines you are about to act on:** run `backlog locate <id>` (or `backlog show <id> --now`) first. It maps each cited location to where it is at `HEAD` (`unchanged`, `modified`, `deleted`, `file-deleted`, with the commit that changed it, or `error` with a reason for one location that cannot be translated); trust `modified` and `approximate` results less, and re-read the code.
 - **You find a defect:** run `backlog tags --of <the files>` to see which tags those paths imply (or `backlog tags` for the whole vocabulary), then record it at once with `create`; omitting `--tags` lets the tags be inferred from the locations. See "What you may add".
 - **You finish work an entry describes:** `backlog resolve <id> --note "what was done"` the moment it is genuinely done. `rm` is only for entries recorded by mistake.
 - **Choosing what to work on:** `backlog list --ready` shows open entries with no open blocker.

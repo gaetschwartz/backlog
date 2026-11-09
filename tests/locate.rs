@@ -290,3 +290,231 @@ fn show_now_appends_the_translated_locations() {
     let plain = backlog(dir.path(), &["show", &id]);
     assert_eq!(plain.lines().filter(|l| l.starts_with("now (")).count(), 0);
 }
+
+fn run(dir: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(BIN)
+        .current_dir(dir)
+        .args(args)
+        .env_remove("BACKLOG_PATH")
+        .output()
+        .expect("backlog runs")
+}
+
+fn break_second_location(dir: &Path, id: &str) {
+    let path = dir.join(format!("backlog/{id}.toml"));
+    let text = std::fs::read_to_string(&path).expect("read");
+    let (head, last) = text.rsplit_once("start = 4").expect("two locations");
+    std::fs::write(&path, format!("{head}start = 99{last}")).expect("write");
+}
+
+fn locate_json(dir: &Path, id: &str) -> (Option<i32>, Vec<Value>) {
+    let out = run(dir, &["locate", id, "-r"]);
+    let json: Value = serde_json::from_slice(&out.stdout).expect("locate json");
+    let found = json[0]["locations"].as_array().expect("locations").clone();
+    (out.status.code(), found)
+}
+
+fn amend_base(dir: &Path) {
+    git(dir, &["commit", "-q", "--amend", "-m", "rewritten base"]);
+}
+
+fn non_ascii_scenario(rewrite_history: bool) {
+    let name = "dir sp/\u{e9} file.txt";
+    let renamed = "dir sp/\u{fc} other.txt";
+    let dir = repo_with(name, &numbered(40));
+    let id = create(dir.path(), &[&format!("{name}:25")]);
+    if rewrite_history {
+        amend_base(dir.path());
+    }
+    edit_lines(dir.path(), name, |l| l.insert(4, "x".into()));
+    commit(dir.path(), "insert");
+    let found = locate(dir.path(), &id);
+    assert_eq!(
+        view(&found[0]),
+        (
+            "unchanged".to_owned(),
+            json!({"path": name, "start": 26}),
+            None
+        )
+    );
+    git(dir.path(), &["mv", name, renamed]);
+    commit(dir.path(), "rename");
+    let found = locate(dir.path(), &id);
+    assert_eq!(
+        view(&found[0]),
+        (
+            "unchanged".to_owned(),
+            json!({"path": renamed, "start": 26}),
+            None
+        )
+    );
+}
+
+#[test]
+fn non_ascii_paths_translate_through_blame() {
+    non_ascii_scenario(false);
+}
+
+#[test]
+fn non_ascii_paths_translate_through_the_fallback() {
+    non_ascii_scenario(true);
+}
+
+fn quoted_scenario(rewrite_history: bool) {
+    let name = "dir sp/a\"b\tc.txt";
+    let renamed = "dir sp/\\d\u{e9}.txt";
+    let dir = repo_with(name, &numbered(40));
+    let id = create(dir.path(), &[&format!("{name}:25")]);
+    if rewrite_history {
+        amend_base(dir.path());
+    }
+    edit_lines(dir.path(), name, |l| l.insert(4, "x".into()));
+    commit(dir.path(), "insert");
+    let found = locate(dir.path(), &id);
+    assert_eq!(
+        view(&found[0]),
+        (
+            "unchanged".to_owned(),
+            json!({"path": name, "start": 26}),
+            None
+        )
+    );
+    git(dir.path(), &["mv", name, renamed]);
+    commit(dir.path(), "rename");
+    let found = locate(dir.path(), &id);
+    assert_eq!(
+        view(&found[0]),
+        (
+            "unchanged".to_owned(),
+            json!({"path": renamed, "start": 26}),
+            None
+        )
+    );
+}
+
+#[test]
+fn paths_with_quotes_tabs_and_backslashes_translate_through_blame() {
+    quoted_scenario(false);
+}
+
+#[test]
+fn paths_with_quotes_tabs_and_backslashes_translate_through_the_fallback() {
+    quoted_scenario(true);
+}
+
+#[test]
+fn one_bad_location_does_not_hide_the_others() {
+    let dir = repo_with("a.txt", &numbered(10));
+    let id = create(dir.path(), &["a.txt:3", "a.txt:4"]);
+    break_second_location(dir.path(), &id);
+    edit_lines(dir.path(), "a.txt", |l| l.insert(0, "top".into()));
+    commit(dir.path(), "insert");
+    let (code, found) = locate_json(dir.path(), &id);
+    assert_eq!(code, Some(1));
+    assert_eq!(found[0]["status"], "unchanged");
+    assert_eq!(found[1]["status"], "error");
+    assert_eq!(found[1]["index"], 1);
+    assert_eq!(found[1]["old"], json!({"path": "a.txt", "start": 99}));
+    assert!(found[1]["message"].is_string());
+    assert!(found[1].get("new").is_none());
+    let text = run(dir.path(), &["locate", &id]);
+    assert_eq!(text.status.code(), Some(1));
+    let shown = String::from_utf8_lossy(&text.stdout).into_owned();
+    let lines: Vec<&str> = shown.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0], format!("{id}  a.txt:3  unchanged -> a.txt:4"));
+    assert!(lines[1].starts_with(&format!("{id}  a.txt:99  error: ")));
+}
+
+#[test]
+fn show_now_survives_a_bad_location() {
+    let dir = repo_with("a.txt", &numbered(10));
+    let id = create(dir.path(), &["a.txt:3", "a.txt:4"]);
+    break_second_location(dir.path(), &id);
+    edit_lines(dir.path(), "a.txt", |l| l.insert(0, "top".into()));
+    commit(dir.path(), "insert");
+    let out = run(dir.path(), &["show", &id, "--now"]);
+    assert!(out.status.success());
+    let shown = String::from_utf8_lossy(&out.stdout).into_owned();
+    let tail: Vec<&str> = shown.lines().rev().take(2).collect();
+    assert!(tail[0].starts_with("  a.txt:99  error: "));
+    assert_eq!(tail[1], "  a.txt:3  unchanged -> a.txt:4");
+}
+
+#[test]
+fn a_missing_pinned_commit_names_the_entry() {
+    let dir = repo_with("a.txt", &numbered(10));
+    let id = create(dir.path(), &["a.txt:3"]);
+    amend_base(dir.path());
+    let refs = git(
+        dir.path(),
+        &["for-each-ref", "--format=%(refname)", "refs/backlog"],
+    );
+    for name in refs.lines() {
+        git(dir.path(), &["update-ref", "-d", name]);
+    }
+    git(dir.path(), &["reflog", "expire", "--expire=now", "--all"]);
+    git(dir.path(), &["gc", "-q", "--prune=now"]);
+    let out = run(dir.path(), &["locate", &id]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(stderr.contains(&format!("entry {id}: its pinned commit")));
+}
+
+fn whitespace_scenario(rewrite_history: bool) -> Value {
+    let dir = repo_with("a.txt", &numbered(20));
+    let id = create(dir.path(), &["a.txt:10"]);
+    if rewrite_history {
+        amend_base(dir.path());
+    }
+    edit_lines(dir.path(), "a.txt", |l| l[9] = "line  10 ".into());
+    commit(dir.path(), "whitespace");
+    locate(dir.path(), &id)[0].clone()
+}
+
+#[test]
+fn whitespace_only_edits_agree_between_blame_and_the_fallback() {
+    let blamed = whitespace_scenario(false);
+    let fallback = whitespace_scenario(true);
+    assert_eq!(blamed["status"], fallback["status"]);
+    assert_eq!(blamed["new"], fallback["new"]);
+    assert_eq!(blamed["status"], "unchanged");
+}
+
+#[test]
+fn the_first_deletion_is_reported_when_a_file_is_deleted_twice() {
+    let dir = repo_with("a.txt", &numbered(10));
+    let id = create(dir.path(), &["a.txt:3", "a.txt"]);
+    git(dir.path(), &["rm", "-q", "a.txt"]);
+    let first = commit(dir.path(), "remove");
+    write(dir.path(), "a.txt", &numbered(5));
+    commit(dir.path(), "re-add");
+    git(dir.path(), &["rm", "-q", "a.txt"]);
+    commit(dir.path(), "remove again");
+    let found = locate(dir.path(), &id);
+    assert_eq!(
+        view(&found[0]),
+        ("file-deleted".to_owned(), Value::Null, Some(first.clone()))
+    );
+    assert_eq!(
+        view(&found[1]),
+        ("file-deleted".to_owned(), Value::Null, Some(first))
+    );
+}
+
+#[tokio::test]
+async fn ancestry_distinguishes_no_from_an_error() {
+    let dir = repo_with("a.txt", &numbered(3));
+    let base = git(dir.path(), &["rev-parse", "HEAD"]);
+    write(dir.path(), "a.txt", &numbered(4));
+    let tip = commit(dir.path(), "next");
+    git(dir.path(), &["checkout", "-q", "-b", "side", &base]);
+    write(dir.path(), "b.txt", "side\n");
+    let side = commit(dir.path(), "side");
+    let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
+    let repo = backlog::git::Git::new(root);
+    assert!(repo.is_ancestor(&base, &tip).await.expect("ancestor"));
+    assert!(!repo.is_ancestor(&side, &tip).await.expect("not ancestor"));
+    let unknown = "1234567890123456789012345678901234567890";
+    assert!(repo.is_ancestor(unknown, &tip).await.is_err());
+}

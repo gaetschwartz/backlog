@@ -351,7 +351,13 @@ async fn run_show(args: &ShowArgs) -> Result<ExitCode, Error> {
     let after = args.after.or(args.context).unwrap_or(DEFAULT_CONTEXT);
     let dependents = blocks(&read_all(&repo.dir).await, &entry.id);
     let now = if args.now {
-        Some(locate_entry(&repo, &entry).await?)
+        match locate_entry(&repo, &entry).await {
+            Ok(translation) => Some(translation),
+            Err(error) => {
+                crate::report::print(&error);
+                None
+            }
+        }
     } else {
         None
     };
@@ -390,7 +396,10 @@ async fn run_locate(args: &LocateArgs) -> Result<ExitCode, Error> {
             Err(error) => Err(error),
         };
         match result {
-            Ok(translation) => found.push(translation),
+            Ok(translation) => {
+                failed |= translation.has_errors();
+                found.push(translation);
+            }
             Err(error) => {
                 failed = true;
                 crate::report::print(&error);

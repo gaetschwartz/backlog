@@ -26,6 +26,7 @@ pub enum Status {
     Modified,
     Deleted,
     FileDeleted,
+    Error,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -37,6 +38,8 @@ pub struct Translation {
     pub new: Option<Location>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     pub approximate: bool,
 }
 
@@ -46,6 +49,15 @@ pub struct EntryTranslation {
     pub pinned: String,
     pub head: String,
     pub locations: Vec<Translation>,
+}
+
+fn describe(error: &Error) -> String {
+    let mut message = error.to_string();
+    for help in error.help() {
+        message.push_str(": ");
+        message.push_str(&help);
+    }
+    message
 }
 
 fn short(sha: &str) -> &str {
@@ -86,8 +98,12 @@ impl Translation {
                 new.path
             ),
             (Status::FileDeleted, None) => format!("{old}  file-deleted{}", by("by")),
+            (Status::Error, _) => format!(
+                "{old}  error: {}",
+                self.message.as_deref().unwrap_or("cannot be translated")
+            ),
         };
-        if self.approximate {
+        if self.approximate && self.status != Status::Error {
             line.push_str(" [approximate: the pinned commit is not an ancestor of HEAD]");
         }
         line
@@ -97,6 +113,10 @@ impl Translation {
 impl EntryTranslation {
     pub fn render_lines(&self) -> Vec<String> {
         self.locations.iter().map(Translation::render).collect()
+    }
+
+    pub fn has_errors(&self) -> bool {
+        self.locations.iter().any(|t| t.status == Status::Error)
     }
 }
 
@@ -109,7 +129,6 @@ struct Mapped {
 
 struct Locator<'a> {
     repo: &'a Repo,
-    id: &'a str,
     pinned: String,
     head: String,
     ancestor: bool,
@@ -131,15 +150,9 @@ pub async fn locate_entry(repo: &Repo, entry: &Entry) -> Result<EntryTranslation
         ));
     }
     let head = repo.git.head_sha().await?;
-    let ancestor = reference.sha == head
-        || repo
-            .git
-            .run(&["merge-base", "--is-ancestor", &reference.sha, &head])
-            .await?
-            .success;
+    let ancestor = reference.sha == head || repo.git.is_ancestor(&reference.sha, &head).await?;
     let mut locator = Locator {
         repo,
-        id,
         pinned: reference.sha.clone(),
         head: head.clone(),
         ancestor,
@@ -149,7 +162,10 @@ pub async fn locate_entry(repo: &Repo, entry: &Entry) -> Result<EntryTranslation
     };
     let mut locations = Vec::with_capacity(entry.locations.len());
     for (index, location) in entry.locations.iter().enumerate() {
-        locations.push(locator.translate(index, location).await?);
+        locations.push(match locator.translate(index, location).await {
+            Ok(translation) => translation,
+            Err(error) => locator.failed(index, location, &error),
+        });
     }
     Ok(EntryTranslation {
         id: id.to_owned(),
@@ -178,8 +194,15 @@ impl Locator<'_> {
             status,
             new,
             commit,
+            message: None,
             approximate: !self.ancestor,
         }
+    }
+
+    fn failed(&self, index: usize, old: &Location, error: &Error) -> Translation {
+        let mut translation = self.result(index, old, Status::Error, None, None);
+        translation.message = Some(describe(error));
+        translation
     }
 
     fn unchanged_here(&self, index: usize, old: &Location) -> Translation {
@@ -190,8 +213,7 @@ impl Locator<'_> {
         let spec = format!("{}:{}", self.pinned, old.path);
         let Some(kind) = self.repo.git.object_type(&spec).await? else {
             return Err(Error::usage(format!(
-                "entry {}: {} does not exist at its pinned commit {}",
-                self.id,
+                "{} does not exist at its pinned commit {}",
                 old.path,
                 short(&self.pinned)
             )));
@@ -203,8 +225,7 @@ impl Locator<'_> {
             Some(start) => {
                 if kind != "blob" {
                     return Err(Error::usage(format!(
-                        "entry {}: {}: line numbers need a file",
-                        self.id,
+                        "{}: line numbers need a file",
                         old.display()
                     )));
                 }
@@ -251,7 +272,7 @@ impl Locator<'_> {
             .git
             .out(&[
                 "log",
-                "-n1",
+                "--reverse",
                 "--format=%H",
                 "--diff-filter=D",
                 &range,
@@ -259,7 +280,7 @@ impl Locator<'_> {
                 path,
             ])
             .await?;
-        Ok(Some(out.trim().to_owned()).filter(|sha| !sha.is_empty()))
+        Ok(out.lines().next().map(str::to_owned))
     }
 
     async fn child_toward_head(&mut self, last_seen: &str) -> Result<Option<String>, Error> {
@@ -435,6 +456,7 @@ impl Locator<'_> {
             "diff",
             "-U0",
             "-M",
+            "-w",
             "--no-color",
             "--no-ext-diff",
             &self.pinned,
@@ -468,9 +490,7 @@ impl Locator<'_> {
         let mapped = self.mapped(&old.path).await?;
         let Some(resolved) = resolve_range(&mapped.map, start, end) else {
             return Err(Error::usage(format!(
-                "entry {}: {}: the file has only {} lines at its pinned commit {}",
-                self.id,
-                old.display(),
+                "the file has only {} lines at its pinned commit {}",
                 mapped.map.fates.len(),
                 short(&self.pinned)
             )));

@@ -103,7 +103,13 @@ impl Git {
     pub async fn run(&self, args: &[&str]) -> Result<Output, GitError> {
         let mut command = Command::new(GIT);
         command
-            .args(["-C", self.root.as_str(), "--literal-pathspecs"])
+            .args([
+                "-C",
+                self.root.as_str(),
+                "-c",
+                "core.quotepath=false",
+                "--literal-pathspecs",
+            ])
             .args(args);
         spawn(command, args).await
     }
@@ -117,6 +123,20 @@ impl Git {
                 args: command_text(args),
                 stderr: output.stderr,
             })
+        }
+    }
+
+    pub async fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, GitError> {
+        let output = self
+            .run(&["merge-base", "--is-ancestor", ancestor, descendant])
+            .await?;
+        match output.code {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(GitError::Failed {
+                args: "merge-base --is-ancestor".to_owned(),
+                stderr: output.stderr,
+            }),
         }
     }
 
