@@ -85,12 +85,12 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
 
 ## Module layout
 
-`dir` (paths, env), `config` (typed `.config.toml`), `version`, `error` (oopsie enums; display is a short label, the
+`lib` (the module list; `main` is the binary entry), `dir` (paths, env), `config` (typed `.config.toml`), `version`, `error` (oopsie enums; display is a short label, the
 reporter prints the cause chain and `help` lines), `entry` (ids, commits, locations), `schema` (`v1` frozen, `v2` latest: entry type, validation, seal, read-verify-upgrade), `vocab` (tag vocabulary, normalisation), `scope` (glob matcher compiled from the vocabulary: inference, `out_of_scope`, `--glob`), `tags` (the `tags` command), `store` (read/write entries,
-atomic writes), `git` (tokio subprocess wrapper), `repo` (git root + backlog dir relative path), `lock`, `conc`
+atomic writes), `git` (tokio subprocess wrapper) + `batch` (persistent `git cat-file --batch` processes behind it), `repo` (git root + backlog dir relative path), `lock`, `conc`
 (bounded concurrency), `refs` (pin ref maintenance: gc, repair, unpin), `resolve` (location resolution at a commit),
 `check`, `ops` (create, rm), `edit` (edit, adopt), `lifecycle` (resolve, reopen), `deps` (blockers, dependents, cycles), `query` (filters, sort, time parsing, list rendering), `show`, `locate` (`blame`, `hunk`, `range`, `changes` parsers and the pure range resolution),
-`guard` + `hook` + `fingerprint` (Claude Code hooks), `init` (repository setup), `selfcmd` (`self install|update`),
+`guard` + `hook` + `fingerprint` (Claude Code hooks), `init` (repository setup), `selfcmd` (`self install|update`) + `net` (the HTTP client and GitHub release requests it uses),
 `migrate` (`backlog migrate`: config chain, entry upgrade; `legacy` and `nuon` behind `legacy-migrate` for NUON repositories), `cli` (clap), `report` (error rendering), `main`.
 
 ## Subtle behaviours kept from the Nushell tool

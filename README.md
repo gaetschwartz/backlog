@@ -82,7 +82,8 @@ A note or query that starts with a dash goes after a double dash: `backlog creat
 - **`show`** prints each location with line numbers, the cited lines marked `>`, and `-A`/`-B`/`-C` lines of context
   (default 3 each, clamped to the file), read from the pinned commit. It reports how many commits the pin is behind
   `HEAD` and whether each file changed since. `show -r` prints the record with expanded `lines` (`n`, `text`, `cited`)
-  and the `ref` that was used.
+  and the `ref` that was used. A resolved entry also prints `resolved:` and `resolution:` lines (`resolved`,
+  `resolved_at_commit`, `resolution` in the JSON), and every entry its `blocks:` line.
 
 ### locate
 
@@ -161,8 +162,10 @@ The backlog directory holds `<id>.toml` per entry and `.config.toml`.
 schema = 2
 min_version = "0.1.0"
 tags_required = 1
-out_of_scope = "warn"
-tags = ["ingest", "pipeline", "ui"]
+tags = [
+    "ingest",
+    "ui",
+]
 
 [install]
 git_hook = true
@@ -170,6 +173,8 @@ claude_hook = true
 skill = true
 justfile = true
 ```
+
+`out_of_scope` (below) is optional and `backlog init` does not write it.
 
 `min_version` is the version gate: every command that reads the config refuses to run when the binary is older, and says
 to run `backlog self update`. `[install]` records what `backlog init` set up, and becomes its defaults on the next run.
@@ -233,6 +238,9 @@ end = 321
 [[locations]]
 path = "README.md"
 ```
+
+A resolved entry has `status = "resolved"` and, before `seal`, `resolved` (RFC 3339 UTC), `resolved_at_commit` and, when
+`resolve --note` was given, `resolution`.
 
 `id` is six lowercase hex digits for new entries and equals the file stem. Migrated ids may also use other letters,
 digits, `_` and `-`; every id matches `^[A-Za-z0-9_][A-Za-z0-9_-]*$`, so an id can never name a path outside the backlog
@@ -465,8 +473,9 @@ gates nothing; the git pre-commit hook rejects a commit whose staged backlog cha
 ### Claude Code skill
 
 `.claude/skills/backlog/SKILL.md` teaches an agent when to use the backlog, the `backlog` commands, which entries it may
-add on its own (found defects) and which need the user's yes (ideas, features), deleting an entry the moment it is done,
-never editing a sealed file or running `--adopt` unasked, and how to recover from each `check` finding. It is embedded in
+add on its own (found defects) and which need the user's yes (ideas, features), running `backlog tags` before `create`,
+resolving an entry the moment it is done (`rm` is for mistakes), never editing a sealed file, recomputing a seal or
+running `--adopt` or `migrate` unasked, and how to recover from each `check` finding. It is embedded in
 the binary and carries a `<!-- managed by backlog init -->` marker: `backlog init` overwrites it when it carries the marker
 (so a new release updates it) and refuses to touch a file that does not.
 
@@ -559,7 +568,7 @@ The Rust tool was checked against the Nushell tool on a migrated clone of a real
 93 current): the same commands run on the original with the Nushell baseline and on the `backlog migrate`d copy with
 this binary, comparing parsed outputs, rendered text, exit codes and git refs. 515 cases, all equivalent:
 
-| Area | Cases | Result |
+| Command | Cases | Result |
 |---|---|---|
 | `list` (every filter, sort, limit, `-r`, errors) | 78 | identical order, fields, text |
 | `search` (plain, `--regex`, filters, invalid regex) | 31 | identical |
