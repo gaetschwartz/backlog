@@ -165,7 +165,7 @@ The backlog directory holds `<id>.toml` per entry and `.config.toml`.
 
 ```toml
 schema = 2
-min_version = "0.2.0"
+min_version = "0.2.1"
 tags_required = 1
 tags = [
     "ingest",
@@ -356,7 +356,7 @@ To verify by hand: `sha256sum -c --ignore-missing SHA256SUMS`.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/gaetschwartz/backlog/develop/install.sh | sh
-curl -fsSL https://raw.githubusercontent.com/gaetschwartz/backlog/develop/install.sh | sh -s -- --dir ~/bin --version 0.2.0
+curl -fsSL https://raw.githubusercontent.com/gaetschwartz/backlog/develop/install.sh | sh -s -- --dir ~/bin --version 0.2.1
 ```
 
 POSIX `sh`. It detects the operating system, the architecture (an x86-64 shell under Rosetta installs the ARM64
