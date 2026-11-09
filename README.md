@@ -164,7 +164,7 @@ The backlog directory holds `<id>.toml` per entry and `.config.toml`.
 
 ```toml
 schema = 2
-min_version = "0.1.0"
+min_version = "0.2.0"
 tags_required = 1
 tags = [
     "ingest",
