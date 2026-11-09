@@ -24,6 +24,7 @@ pub mod repo;
 pub mod report;
 pub mod resolve;
 pub mod schema;
+pub mod scope;
 pub mod selfcmd;
 pub mod show;
 pub mod store;

@@ -8,7 +8,7 @@ use crate::config::Config;
 use crate::deps::blocks;
 use crate::dir::{ENV_PATH, locate_backlog_dir};
 use crate::edit::{Changes, adopt_entry, edit_entry};
-use crate::entry::entry_ref;
+use crate::entry::{Location, entry_ref};
 use crate::error::Error;
 use crate::hook::{HookEnv, run_post, run_pre};
 use crate::lifecycle::{Outcome, Transition, reopen_entries, resolve_entries};
@@ -19,6 +19,7 @@ use crate::query::{
 };
 use crate::refs::{RepairStatus, orphan_pin_refs, reject_legacy_refs, repair_refs};
 use crate::repo::Repo;
+use crate::scope::{PathMatcher, Scope};
 use crate::show::{DEFAULT_CONTEXT, expand_entry};
 use crate::store::{find_entry, read_all};
 
@@ -98,6 +99,9 @@ pub struct FilterArgs {
     /// Substring of a location path; entries without locations never match
     #[arg(long)]
     pub path: Option<String>,
+    /// Glob of repo-relative paths (comma-separated, repeatable); keeps entries with a location matching any
+    #[arg(long, value_delimiter = ',')]
+    pub glob: Vec<String>,
     /// Only resolved entries (the default is open entries only)
     #[arg(long, conflicts_with_all = ["all", "ready", "blocked"])]
     pub resolved: bool,
@@ -181,6 +185,9 @@ pub struct EditArgs {
 
 #[derive(Args)]
 pub struct TagsArgs {
+    /// Show which tags' globs match these paths (path[:start[-end]]) instead of the vocabulary
+    #[arg(long, num_args = 1.., value_name = "PATH")]
+    pub of: Vec<String>,
     /// Print JSON
     #[arg(short = 'r', long)]
     pub raw: bool,
@@ -301,6 +308,10 @@ fn build_query(filters: &FilterArgs, search: Option<(&str, bool)>) -> Result<Que
             .map(|v| resolve_time(v, now, true))
             .transpose()?,
         path: filters.path.clone(),
+        globs: (!filters.glob.is_empty())
+            .then(|| PathMatcher::new(&filters.glob))
+            .transpose()
+            .map_err(|message| Error::usage(format!("invalid --glob pattern {message}")))?,
         search: search
             .map(|(query, regex)| Needle::new(query, regex))
             .transpose()?,
@@ -351,9 +362,10 @@ async fn run_create(args: &CreateArgs) -> Result<ExitCode, Error> {
         .unwrap_or_default();
     let tags: Vec<String> = args.tags.as_deref().map(parse_csv).unwrap_or_default();
     let repo = open_repo().await?;
-    let id = create_entry(
+    let created = create_entry(
         &repo,
         &NewEntry {
+            infer: !args.no_infer,
             tags: &tags,
             priority,
             blocked_by: &blocked,
@@ -362,7 +374,17 @@ async fn run_create(args: &CreateArgs) -> Result<ExitCode, Error> {
         },
     )
     .await?;
-    println!("{id}");
+    for warning in &created.warnings {
+        eprintln!("warning: {warning}");
+    }
+    if !created.inferred.is_empty() {
+        eprintln!(
+            "tags: {} (inferred: {})",
+            created.tags.join(", "),
+            created.inferred.join(", ")
+        );
+    }
+    println!("{}", created.id);
     Ok(ExitCode::SUCCESS)
 }
 
@@ -437,6 +459,16 @@ async fn run_reopen(args: &IdsArgs) -> Result<ExitCode, Error> {
 
 async fn run_tags(args: &TagsArgs) -> Result<ExitCode, Error> {
     let config = Config::load(&backlog_dir()?).await?;
+    if !args.of.is_empty() {
+        let locations: Vec<Location> = args.of.iter().map(|spec| Location::parse(spec)).collect();
+        let scope = Scope::new(&config);
+        if args.raw {
+            print_json(&crate::tags::of_json(&scope, &locations))?;
+        } else {
+            println!("{}", crate::tags::render_of(&scope, &locations));
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     if args.raw {
         print_json(&crate::tags::to_json(&config))?;
     } else {
@@ -471,7 +503,10 @@ async fn run_edit(args: &EditArgs) -> Result<ExitCode, Error> {
         blocked_by: args.blocked_by.as_deref().map(parse_csv),
         locations: (!args.locations.is_empty()).then(|| args.locations.clone()),
     };
-    edit_entry(&repo, &args.id, &changes).await?;
+    let edited = edit_entry(&repo, &args.id, &changes).await?;
+    for warning in &edited.warnings {
+        eprintln!("warning: {warning}");
+    }
     println!("edited {}", args.id);
     Ok(ExitCode::SUCCESS)
 }

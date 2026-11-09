@@ -27,6 +27,14 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
   rewrites only its own file on the latest schema. `check` warns about outdated schemas, never errors. `.config.toml`
   has its own `schema` (missing = 1); `areas` is read as closed `tags` plus `tags_required = 1`. `locations` may be empty only for entries migrated from the legacy schema 1 (the
   show output flags them); `create` and an edit that passes locations require at least one.
+- **Globs and scope**: one matcher (`src/scope.rs`, `globset` with `literal_separator(true)`, so `*` stays in a directory
+  and `**` crosses) is compiled from the vocabulary and serves `create` inference, the `out_of_scope` policy, `tags --of`
+  and `list/search --glob`. Locations are matched as stored (repo-relative); a location without a line range is also
+  tried with a trailing `/`, so a directory matches `dir/**`. Inference is the union of every tag whose globs match any
+  location, unioned with the explicit tags; `edit` never infers. A tag with globs is justified when at least one location
+  matches; otherwise `allow` is silent, `warn` writes to stderr and `deny` refuses on `create`/`edit` (only when tags or
+  locations change, judged on the resulting entry). `check` turns `warn` and `deny` into warnings, never errors, so a
+  config edit cannot retroactively fail sealed entries. Tags without globs are never policed.
 - **Resolve instead of remove**: finished work is `resolve`d (`status`, `resolved`, `resolved_at_commit` = `HEAD`, optional
   `resolution` note, all sealed) so the history and the pin refs stay; `rm` is for mistakes. `list`/`search` default to
   open entries (`--resolved`, `--all`). The model is `Option<Resolution>`, so an open entry cannot carry stray fields.
@@ -56,7 +64,7 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
 ## Module layout
 
 `dir` (paths, env), `config` (typed `.config.toml`), `version`, `error` (oopsie enums; display is a short label, the
-reporter prints the cause chain and `help` lines), `entry` (ids, commits, locations), `schema` (`v1` frozen, `v2` latest: entry type, validation, seal, read-verify-upgrade), `vocab` (tag vocabulary, normalisation), `tags` (the `tags` command), `store` (read/write entries,
+reporter prints the cause chain and `help` lines), `entry` (ids, commits, locations), `schema` (`v1` frozen, `v2` latest: entry type, validation, seal, read-verify-upgrade), `vocab` (tag vocabulary, normalisation), `scope` (glob matcher compiled from the vocabulary: inference, `out_of_scope`, `--glob`), `tags` (the `tags` command), `store` (read/write entries,
 atomic writes), `git` (tokio subprocess wrapper), `repo` (git root + backlog dir relative path), `lock`, `conc`
 (bounded concurrency), `refs` (pin ref maintenance: gc, repair, unpin), `resolve` (location resolution at a commit),
 `check`, `ops` (create, rm), `edit` (edit, adopt), `lifecycle` (resolve, reopen), `deps` (blockers, dependents, cycles), `query` (filters, sort, time parsing, list rendering), `show`,

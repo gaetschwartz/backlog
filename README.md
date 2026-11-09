@@ -20,17 +20,18 @@ backlog init            # inside a git repository
 ## Usage
 
 ```
-backlog create --tags ingest --priority 2 "note text" crates/mail/src/idle.rs:123-321 README.md
+backlog create [--tags ingest] [--no-infer] --priority 2 "note text" crates/mail/src/idle.rs:123-321 README.md
 backlog edit ID [--tags A,B] [--priority N] [--note TEXT] [--blocked-by IDS] [LOCATION...]
 backlog edit ID --adopt
 backlog list [-n N] [-s FIELDS] [--priority 1,2] [--tag a,b] [--commit SHA] [--since D] [--until D] [--path TEXT]
-             [--resolved | --all | --ready | --blocked] [-r]
+             [--glob PATTERN,...] [--resolved | --all | --ready | --blocked] [-r]
 backlog search QUERY [--regex] [same flags as list]
 backlog show ID [-A N] [-B N] [-C N] [-r]
 backlog resolve ID... [--note TEXT]
 backlog reopen ID...
 backlog rm ID...
 backlog tags [-r]
+backlog tags --of PATH... [-r]
 backlog check [--staged] [-r]
 backlog gc-refs [--dry]
 backlog repair-refs [--dry]
@@ -58,7 +59,7 @@ A note or query that starts with a dash goes after a double dash: `backlog creat
 - **`list` and `search`** sort on a comma-separated field list (`priority`, `added`, `id`; default
   `priority,added`). A `-` prefix reverses a field: `--sort=-added`. `id` is always the final key, so the order is total. `--since` and `--until` take a date, a datetime or a duration (`7day`, `2wk`). A
   bare date (`2026-10-05`) means the whole local day: `--since` starts at 00:00 and `--until` ends at 23:59:59.
-  `--tag a,b` keeps entries carrying any of the tags, and `search` also matches tags. `--path` is a substring of a location path (entries without locations never match); `--commit` is a prefix of
+  `--tag a,b` keeps entries carrying any of the tags, and `search` also matches tags. `--path` is a substring of a location path (entries without locations never match); `--glob PATTERN[,PATTERN...]` (repeatable) keeps entries with a location matching any glob (`*` stays inside a directory, `**` crosses; a directory location such as `crates/mail` matches `crates/mail/**`), combined with the other filters; `--commit` is a prefix of
   `added_at_commit`. Times display in local time.
 - **Open and resolved.** `list` and `search` show open entries only. `--resolved` shows only resolved entries and `--all`
   both (resolved lines end with `[resolved DATE]`). `--ready` keeps open entries with no open blocker, `--blocked` open
@@ -89,6 +90,7 @@ A note or query that starts with a dash goes after a double dash: `backlog creat
 - the config (`.config.toml`, required, not sealed) and every entry;
 - the seal of every entry;
 - file name against id, id uniqueness, `blocked_by` targets (unknown ids, and cycles with the ids in order), tags (charset, configured vocabulary, `tags_required`);
+- a warning, never an error, for every tag with globs that none of the entry's locations match, unless its `out_of_scope` is `allow`;
 - a warning, never an error, for every entry still on an older schema (`N entries on schema 1, run `backlog migrate``) and for an older config;
 - that the backlog directory holds only `<id>.toml` files and `.config.toml`: any other `*.toml` file (a hidden file, a
   name that is not an id) is an error naming the file, and a symlinked entry is an error;
@@ -159,9 +161,23 @@ out_of_scope = "deny"
 ```
 
 `tags_required` (default 0) is the minimum number of tags per entry; `create --tags a,b` and `edit --tags a,b` (which
-replaces the whole set) refuse names outside a closed set. `backlog tags` prints the vocabulary (`-r` as JSON). `globs`
-and `out_of_scope` are parsed and validated but not applied yet. A schema 1 config with `areas = [...]` is read as a
+replaces the whole set) refuse names outside a closed set. `backlog tags` prints the vocabulary with its globs and the
+effective scope policy of each tag (`-r` as JSON). A schema 1 config with `areas = [...]` is read as a
 closed `tags` set with `tags_required = 1`.
+
+**Globs and inference.** `globs` are matched with the `globset` parser against the repo-relative location paths, with `*`
+confined to one directory and `**` crossing directories. A location without a line range that names a directory
+(`crates/mail`) matches `crates/mail/**`. `create` adds, to the explicit `--tags`, every tag whose globs match any
+location (the union, never an ambiguity error) and prints `tags: a, b (inferred: b)` on stderr; `--no-infer` turns that
+off. If fewer than `tags_required` tags remain, `create` fails and lists the closed vocabulary. A free vocabulary has no
+globs, so nothing is inferred there. `edit` never infers. `backlog tags --of PATH...` prints which tags match each path
+and the union `create` would infer.
+
+**`out_of_scope`** (`allow`, `warn` default, `deny`; global key, overridable per tag) decides what happens when an entry
+carries a tag with globs but none of its locations match them: `allow` is silent, `warn` prints a warning on stderr from
+`create` and `edit`, and `deny` makes them refuse, naming the tag, its globs and the locations. `edit` checks the final
+entry whenever it changes tags or locations. `check` reports `warn` and `deny` violations as warnings only, never
+errors, so changing a glob cannot make sealed entries fail. Tags without globs are never checked.
 
 ### Entry (schema 2)
 

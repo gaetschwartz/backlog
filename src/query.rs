@@ -8,6 +8,7 @@ use crate::deps::{has_open_blocker, resolved_ids};
 use crate::entry::{EntryId, PRIORITY_MAX, PRIORITY_MIN};
 use crate::error::Error;
 use crate::schema::Entry;
+use crate::scope::PathMatcher;
 
 const NOTE_WIDTH: usize = 100;
 const NO_LOCATION: &str = "(no location)";
@@ -304,6 +305,7 @@ pub struct Query {
     pub since: Option<Timestamp>,
     pub until: Option<Timestamp>,
     pub path: Option<String>,
+    pub globs: Option<PathMatcher>,
     pub search: Option<Needle>,
 }
 
@@ -331,6 +333,10 @@ impl Query {
                 .path
                 .as_ref()
                 .is_none_or(|part| entry.locations.iter().any(|l| l.path.contains(part)))
+            && self
+                .globs
+                .as_ref()
+                .is_none_or(|globs| globs.matches_any(&entry.locations))
             && self.search.as_ref().is_none_or(|needle| {
                 needle.matches(&entry.note)
                     || needle.matches(entry.id.as_str())

@@ -25,7 +25,7 @@ holding a `.config.toml` found upward from the current directory, or `$BACKLOG_P
 - **Before touching a part of the code:** `backlog search <text>` (matches note, location paths, id and tags) and
   `backlog list --path <dir>` (matches structured location paths only, so it misses an entry that names a path in its
   note alone). Read an entry with `backlog show <id>`.
-- **You find a defect:** run `backlog tags` to see the allowed tags, then record it at once with `create`. See "What you may add".
+- **You find a defect:** run `backlog tags --of <the files>` to see which tags those paths imply (or `backlog tags` for the whole vocabulary), then record it at once with `create`; omitting `--tags` lets the tags be inferred from the locations. See "What you may add".
 - **You finish work an entry describes:** `backlog resolve <id> --note "what was done"` the moment it is genuinely done. `rm` is only for entries recorded by mistake.
 - **Choosing what to work on:** `backlog list --ready` shows open entries with no open blocker.
 - **A check or hook message mentions the backlog:** see "Recovering".
@@ -33,16 +33,17 @@ holding a `.config.toml` found upward from the current directory, or `$BACKLOG_P
 ## Commands
 
 ```
-backlog create --tags A,B --priority N [--blocked-by IDS] "note" path[:start[-end]]...
+backlog create [--tags A,B] [--no-infer] --priority N [--blocked-by IDS] "note" path[:start[-end]]...
 backlog edit ID [--tags A,B] [--priority N] [--note TEXT] [--blocked-by IDS] [LOCATION...]
 backlog list [-n N] [-s FIELDS] [--priority 1,2] [--tag a,b] [--commit SHA] [--since D] [--until D] [--path TEXT]
-             [--resolved | --all | --ready | --blocked] [-r]
+             [--glob PATTERN,...] [--resolved | --all | --ready | --blocked] [-r]
 backlog search QUERY [--regex] [same flags as list]
 backlog show ID [-A N] [-B N] [-C N] [-r]
 backlog resolve ID... [--note TEXT]
 backlog reopen ID...
 backlog rm ID...
 backlog tags [-r]
+backlog tags --of PATH... [-r]
 backlog check [--staged] [-r]
 backlog repair-refs [--dry]
 backlog gc-refs [--dry]
@@ -62,7 +63,7 @@ backlog gc-refs [--dry]
 - `resolve` marks entries resolved (several ids at once; each is reported, a failure on one does not stop the others),
   records the time and `HEAD`, and keeps the note sealed with the entry. Resolving a resolved entry is a no-op notice.
   `reopen` undoes it. `show` prints the resolution and `blocks:` (the entries that list this one in `blocked_by`).
-- `backlog tags` lists the allowed tags (a closed set, or free names of lowercase letters, digits, `_` and `-`) and how many an entry needs; `create` fails when `--tags` is missing or outside the set. `--priority` is an integer from 1 (highest) to 5.
+- `backlog tags` lists the allowed tags (a closed set, or free names of lowercase letters, digits, `_` and `-`) and how many an entry needs; `create` adds the tags whose globs match any location to the `--tags` you pass (`--no-infer` disables that) and fails when too few remain or a name is outside the set. A tag with globs expects at least one location inside them (`out_of_scope`: `allow`, `warn`, or `deny`, which refuses); `check` only warns about it. `list` and `search` take `--glob 'dir/**,*.rs'` to filter by location path. `--priority` is an integer from 1 (highest) to 5.
 - `backlog self update`, `backlog init` and `backlog migrate` change the installation or the repository setup; run them
   only when the user asks. `migrate` is the only tool that re-seals entries on a schema upgrade: never recompute or
   hand-edit a seal, and never "fix" an old schema yourself.

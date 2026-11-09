@@ -1,6 +1,8 @@
 use serde_json::{Value, json};
 
 use crate::config::Config;
+use crate::entry::Location;
+use crate::scope::Scope;
 
 pub fn render(config: &Config) -> String {
     let mut lines = Vec::new();
@@ -51,4 +53,31 @@ pub fn to_json(config: &Config) -> Value {
         "out_of_scope": config.out_of_scope.name(),
         "tags": tags,
     })
+}
+
+fn join_or_none(tags: &[&str]) -> String {
+    if tags.is_empty() {
+        "-".to_owned()
+    } else {
+        tags.join(", ")
+    }
+}
+
+pub fn render_of(scope: &Scope, locations: &[Location]) -> String {
+    let mut lines: Vec<String> = locations
+        .iter()
+        .map(|l| format!("{}  {}", l.display(), join_or_none(&scope.tags_for(l))))
+        .collect();
+    let inferred = scope.infer(locations);
+    let names: Vec<&str> = inferred.iter().map(String::as_str).collect();
+    lines.push(format!("inferred: {}", join_or_none(&names)));
+    lines.join("\n")
+}
+
+pub fn of_json(scope: &Scope, locations: &[Location]) -> Value {
+    let paths: Vec<Value> = locations
+        .iter()
+        .map(|l| json!({ "path": l.display(), "tags": scope.tags_for(l) }))
+        .collect();
+    json!({ "paths": paths, "tags": scope.infer(locations) })
 }

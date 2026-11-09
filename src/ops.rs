@@ -11,8 +11,9 @@ use crate::refs::{pin_ref, pinned_ids, reject_legacy_refs, unpin_unheld};
 use crate::repo::Repo;
 use crate::resolve::check_new_location;
 use crate::schema::{Entry, LATEST};
+use crate::scope::Scope;
 use crate::store::{entry_ids_on_disk, entry_path, new_id, parse_entry, read_all, write_entry};
-use crate::vocab::normalize_tags;
+use crate::vocab::{OutOfScope, normalize_tags};
 
 pub struct NewEntry<'a> {
     pub tags: &'a [String],
@@ -20,6 +21,14 @@ pub struct NewEntry<'a> {
     pub blocked_by: &'a [String],
     pub note: &'a str,
     pub locations: &'a [String],
+    pub infer: bool,
+}
+
+pub struct Created {
+    pub id: EntryId,
+    pub tags: Vec<String>,
+    pub inferred: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
 pub fn missing_tags(config: &Config, given: usize) -> Error {
@@ -29,18 +38,35 @@ pub fn missing_tags(config: &Config, given: usize) -> Error {
     };
     Error::usage_with_help(
         format!(
-            "at least {} tag(s) required, got {given}; pass --tags a,b",
+            "at least {} tag(s) required, got {given} (none could be inferred from the locations); pass --tags a,b",
             config.tags_required
         ),
         allowed,
     )
 }
 
+pub fn scope_outcome(
+    scope: &Scope,
+    tags: &[String],
+    locations: &[Location],
+) -> (Vec<String>, Vec<String>) {
+    let mut denied = Vec::new();
+    let mut warned = Vec::new();
+    for violation in scope.violations(tags, locations) {
+        match violation.policy {
+            OutOfScope::Allow => {}
+            OutOfScope::Warn => warned.push(violation.message()),
+            OutOfScope::Deny => denied.push(violation.message()),
+        }
+    }
+    (denied, warned)
+}
+
 pub(crate) fn whole_second_now() -> Timestamp {
     Timestamp::from_second(Timestamp::now().as_second()).unwrap_or_else(|_| Timestamp::now())
 }
 
-pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<EntryId, Error> {
+pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<Created, Error> {
     let config = Config::load(&repo.dir).await?;
     reject_legacy_refs(repo).await?;
     let parsed: Vec<Location> = new
@@ -54,7 +80,20 @@ pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<EntryId, Er
             "path[:start[-end]]",
         ));
     }
-    let tags = normalize_tags(new.tags).map_err(|problems| Error::CannotCreate { problems })?;
+    let explicit = normalize_tags(new.tags).map_err(|problems| Error::CannotCreate { problems })?;
+    let scope = Scope::new(&config);
+    let inferred: Vec<String> = if new.infer {
+        scope
+            .infer(&parsed)
+            .into_iter()
+            .filter(|tag| !explicit.contains(tag))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut combined = explicit;
+    combined.extend(inferred.iter().cloned());
+    let tags = normalize_tags(&combined).map_err(|problems| Error::CannotCreate { problems })?;
     if tags.len() < config.tags_required {
         return Err(missing_tags(&config, tags.len()));
     }
@@ -69,7 +108,7 @@ pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<EntryId, Er
         id: id.clone(),
         added: whole_second_now(),
         added_at_commit: CommitSha::new(commit.clone()),
-        tags,
+        tags: tags.clone(),
         priority: new.priority,
         note: new.note.to_owned(),
         blocked_by: new.blocked_by.iter().map(EntryId::new).collect(),
@@ -80,6 +119,8 @@ pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<EntryId, Er
     .sealed();
     let options = config.validation(Some(&ids), false);
     let mut problems = entry.validate(&options);
+    let (denied, warnings) = scope_outcome(&scope, &tags, &parsed);
+    problems.extend(denied);
     for location in &parsed {
         problems.extend(check_new_location(&repo.git, location).await?);
     }
@@ -99,7 +140,12 @@ pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<EntryId, Er
         Ok(())
     })
     .await?;
-    Ok(id)
+    Ok(Created {
+        id,
+        tags,
+        inferred,
+        warnings,
+    })
 }
 
 pub struct Removed {

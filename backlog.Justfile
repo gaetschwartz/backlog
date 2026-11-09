@@ -40,7 +40,7 @@ reopen *args:
 rm *args:
   backlog rm "$@"
 
-# list the tag vocabulary
+# list the tag vocabulary, or the tags that match paths with --of
 [no-cd, positional-arguments]
 tags *args:
   backlog tags "$@"

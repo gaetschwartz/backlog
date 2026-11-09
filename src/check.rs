@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use camino::Utf8Path;
 use serde::Serialize;
@@ -14,7 +15,9 @@ use crate::refs::{legacy_refs, pinned_ids, pins_held_elsewhere};
 use crate::repo::Repo;
 use crate::resolve::resolve_location;
 use crate::schema::{Entry, LATEST};
+use crate::scope::Scope;
 use crate::store::{FileEntry, is_entry_name, read_files, stem_of, stray_files, symlinked_files};
+use crate::vocab::OutOfScope;
 
 const SYMLINK_MODE: &str = "120000";
 
@@ -45,6 +48,7 @@ impl Finding {
 
 pub struct EntryContext<'a> {
     pub config: &'a Config,
+    pub scope: &'a Scope,
     pub ids: &'a [EntryId],
     pub refs: &'a [PinRef],
     pub ignore_seal: bool,
@@ -70,6 +74,11 @@ pub async fn entry_findings(
     }
     if !problems.is_empty() {
         return Ok(findings);
+    }
+    for violation in context.scope.violations(&entry.tags, &entry.locations) {
+        if violation.policy != OutOfScope::Allow {
+            findings.push((Level::Warning, violation.message()));
+        }
     }
     let commit = &entry.added_at_commit;
     let pinned = context
@@ -322,17 +331,20 @@ async fn gather(repo: &Repo, sources: Sources, staged: bool) -> Result<Vec<Findi
         .filter_map(|f| f.outcome.as_ref().ok().map(|e| (f.file.clone(), e.clone())))
         .collect();
     let config = sources.config.clone();
+    let scope = Arc::new(Scope::new(&config));
     let shared_ids = ids.clone();
     let shared_refs = refs.clone();
     let repo_owned = repo.clone();
     let results = map_concurrent(parsed, GIT_CONCURRENCY, move |(file, entry)| {
         let repo = repo_owned.clone();
         let config = config.clone();
+        let scope = scope.clone();
         let ids = shared_ids.clone();
         let refs = shared_refs.clone();
         async move {
             let context = EntryContext {
                 config: &config,
+                scope: &scope,
                 ids: &ids,
                 refs: &refs,
                 ignore_seal: false,

@@ -3,10 +3,12 @@ use crate::config::Config;
 use crate::entry::{CommitSha, EntryId, Location};
 use crate::error::Error;
 use crate::lock::with_entry_lock;
+use crate::ops::scope_outcome;
 use crate::refs::{pin_ref, pinned_commits, reject_legacy_refs, tracked_version};
 use crate::repo::Repo;
 use crate::resolve::check_new_location;
 use crate::schema::Entry;
+use crate::scope::Scope;
 use crate::store::{
     entry_path, find_entry, parse_entry, read_all, read_files, write_atomic, write_entry,
 };
@@ -21,14 +23,19 @@ pub struct Changes {
     pub locations: Option<Vec<String>>,
 }
 
-pub async fn edit_entry(repo: &Repo, id: &str, changes: &Changes) -> Result<Entry, Error> {
+pub struct Edited {
+    pub entry: Entry,
+    pub warnings: Vec<String>,
+}
+
+pub async fn edit_entry(repo: &Repo, id: &str, changes: &Changes) -> Result<Edited, Error> {
     if changes.locations.is_some() {
         reject_legacy_refs(repo).await?;
     }
     with_entry_lock(repo, id, edit_locked(repo, id, changes)).await
 }
 
-async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Entry, Error> {
+async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Edited, Error> {
     let config = Config::load(&repo.dir).await?;
     let current = find_entry(&repo.dir, id).await?;
     if !current.seal_valid() {
@@ -88,7 +95,14 @@ async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Entry, 
         .collect();
     let options = config.validation(Some(&ids), false);
     let sealed = edited.sealed();
-    let problems = sealed.validate(&options);
+    let mut problems = sealed.validate(&options);
+    let mut warnings = Vec::new();
+    if changes.tags.is_some() || changes.locations.is_some() {
+        let scope = Scope::new(&config);
+        let (denied, warned) = scope_outcome(&scope, &sealed.tags, &sealed.locations);
+        problems.extend(denied);
+        warnings = warned;
+    }
     if !problems.is_empty() {
         return Err(Error::CannotEdit { problems });
     }
@@ -106,7 +120,10 @@ async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Entry, 
             return Err(error);
         }
     }
-    Ok(sealed)
+    Ok(Edited {
+        entry: sealed,
+        warnings,
+    })
 }
 
 pub struct Adopted {
@@ -164,8 +181,10 @@ async fn adopt_locked(repo: &Repo, id: &str) -> Result<Adopted, Error> {
         .map(|e| e.id)
         .collect();
     let refs = repo.git.pin_refs().await?;
+    let scope = Scope::new(&config);
     let context = EntryContext {
         config: &config,
+        scope: &scope,
         ids: &ids,
         refs: &refs,
         ignore_seal: true,
