@@ -59,6 +59,28 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
   first directory holding `.config.toml`, else `./backlog`.
 - **Version gate**: `.config.toml` may hold `min_version`; every command that reads the config refuses with an install
   hint when the running binary is older. The hooks call `backlog` from `PATH`.
+- **`locate` translates pinned locations to `HEAD`** (`src/locate.rs`, never called from `list`). Per file it runs one
+  `git blame --reverse -M -C -w --line-porcelain -L 1,N <pinned>..HEAD -- <path>` and parses the porcelain output: for each
+  line of the pinned file, the first token of the header is the last commit where the line still existed unchanged, then its
+  line number there; when that commit is `HEAD` the line survives at that position and the `filename` field gives its
+  path. The path with the most surviving lines (the original path when it still has any) is the file's new home. Each
+  location is then resolved on the per-line map: all lines surviving contiguously is `unchanged`; some surviving with others
+  edited or inserted between is `modified` over the surviving span (an end deleted shrinks the range); no line surviving
+  is looked up between the nearest surviving neighbours above and below (file boundaries stand in for missing ones): a gap
+  there means lines replaced the old ones (`modified`, reporting the gap), no gap means `deleted`; a file with no
+  surviving line at all is `deleted` (or `file-deleted` when the path is gone from `HEAD`), never guessed. The commit named
+  for `modified` and `deleted` is the child of the last-seen commit on `git rev-list --ancestry-path --parents`
+  toward `HEAD`; for `file-deleted` it is `git log --diff-filter=D <pinned>..HEAD -- <path>`. A moved-away file whose
+  surviving lines (found by `-C`) are under half of the original is `file-deleted` with those lines' file as destination,
+  except for locations whose own lines survive. Path-only locations use `git diff -M --name-status -z`: a rename gives the new path, a directory
+  follows its files when all of them were renamed under one directory.
+  **Fallback** when the pinned commit is not an ancestor of `HEAD`: the same rename table plus `git diff -U0 -M <pinned> HEAD
+  -- <old> <new>`; the hunk headers (`@@ -a,b +c,d @@`, parsed by one function) shift the lines, lines inside a hunk's old
+  side are gone, and everything is flagged `approximate`.
+  Limits: rename and copy detection are git heuristics (a file rewritten past git's similarity threshold is a delete plus
+  an add and is reported as such), `-w` makes whitespace-only edits count as unchanged, only committed history is
+  considered (the working tree is ignored), and in merge-heavy history the removing commit is the first child found
+  on the ancestry path, which may be a merge.
 - **Install record** in `.config.toml` under `[install]` (booleans: `git_hook`, `claude_hook`, `skill`, `justfile`).
 
 ## Module layout
@@ -67,7 +89,7 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
 reporter prints the cause chain and `help` lines), `entry` (ids, commits, locations), `schema` (`v1` frozen, `v2` latest: entry type, validation, seal, read-verify-upgrade), `vocab` (tag vocabulary, normalisation), `scope` (glob matcher compiled from the vocabulary: inference, `out_of_scope`, `--glob`), `tags` (the `tags` command), `store` (read/write entries,
 atomic writes), `git` (tokio subprocess wrapper), `repo` (git root + backlog dir relative path), `lock`, `conc`
 (bounded concurrency), `refs` (pin ref maintenance: gc, repair, unpin), `resolve` (location resolution at a commit),
-`check`, `ops` (create, rm), `edit` (edit, adopt), `lifecycle` (resolve, reopen), `deps` (blockers, dependents, cycles), `query` (filters, sort, time parsing, list rendering), `show`,
+`check`, `ops` (create, rm), `edit` (edit, adopt), `lifecycle` (resolve, reopen), `deps` (blockers, dependents, cycles), `query` (filters, sort, time parsing, list rendering), `show`, `locate` (`blame`, `hunk`, `range`, `changes` parsers and the pure range resolution),
 `guard` + `hook` + `fingerprint` (Claude Code hooks), `init` (repository setup), `selfcmd` (`self install|update`),
 `migrate` (`backlog migrate`: config chain, entry upgrade; `legacy` and `nuon` behind `legacy-migrate` for NUON repositories), `cli` (clap), `report` (error rendering), `main`.
 

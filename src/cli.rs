@@ -12,6 +12,7 @@ use crate::entry::{Location, entry_ref};
 use crate::error::Error;
 use crate::hook::{HookEnv, run_post, run_pre};
 use crate::lifecycle::{Outcome, Transition, reopen_entries, resolve_entries};
+use crate::locate::locate_entry;
 use crate::ops::{NewEntry, create_entry, remove_entries};
 use crate::query::{
     Needle, Query, Readiness, StatusScope, parse_csv, parse_priorities, parse_sort, render_list,
@@ -44,6 +45,8 @@ pub enum Command {
     Search(SearchArgs),
     /// Show an entry with the cited lines
     Show(ShowArgs),
+    /// Translate the cited locations of entries from their pinned commit to HEAD
+    Locate(LocateArgs),
     /// Add an entry
     Create(CreateArgs),
     /// Change an entry
@@ -144,6 +147,17 @@ pub struct ShowArgs {
     pub before: Option<usize>,
     #[arg(short = 'C', long)]
     pub context: Option<usize>,
+    /// Also translate the locations to HEAD, as `locate` does
+    #[arg(long)]
+    pub now: bool,
+    #[arg(short = 'r', long)]
+    pub raw: bool,
+}
+
+#[derive(Args)]
+pub struct LocateArgs {
+    pub ids: Vec<String>,
+    /// Print JSON
     #[arg(short = 'r', long)]
     pub raw: bool,
 }
@@ -336,13 +350,67 @@ async fn run_show(args: &ShowArgs) -> Result<ExitCode, Error> {
     let before = args.before.or(args.context).unwrap_or(DEFAULT_CONTEXT);
     let after = args.after.or(args.context).unwrap_or(DEFAULT_CONTEXT);
     let dependents = blocks(&read_all(&repo.dir).await, &entry.id);
+    let now = if args.now {
+        Some(locate_entry(&repo, &entry).await?)
+    } else {
+        None
+    };
     let expanded = expand_entry(&repo, entry, dependents, before, after).await?;
     if args.raw {
-        print_json(&expanded.to_json()?)?;
+        let mut json = expanded.to_json()?;
+        if let (Some(now), Some(object)) = (&now, json.as_object_mut()) {
+            object.insert(
+                "now".to_owned(),
+                serde_json::to_value(&now.locations).map_err(|source| Error::Json { source })?,
+            );
+        }
+        print_json(&json)?;
     } else {
         println!("{}", expanded.render());
+        if let Some(now) = &now {
+            println!("\nnow (HEAD {}):", &now.head[..now.head.len().min(8)]);
+            for line in now.render_lines() {
+                println!("  {line}");
+            }
+        }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn run_locate(args: &LocateArgs) -> Result<ExitCode, Error> {
+    if args.ids.is_empty() {
+        return Err(Error::usage("at least one id is required"));
+    }
+    let repo = open_repo().await?;
+    let mut found = Vec::with_capacity(args.ids.len());
+    let mut failed = false;
+    for id in &args.ids {
+        let result = match find_entry(&repo.dir, id).await {
+            Ok(entry) => locate_entry(&repo, &entry).await,
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(translation) => found.push(translation),
+            Err(error) => {
+                failed = true;
+                crate::report::print(&error);
+            }
+        }
+    }
+    if args.raw {
+        print_json(&found)?;
+    } else {
+        for translation in &found {
+            for line in translation.render_lines() {
+                println!("{}  {line}", translation.id);
+            }
+        }
+    }
+    Ok(if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 async fn run_create(args: &CreateArgs) -> Result<ExitCode, Error> {
@@ -680,6 +748,7 @@ pub async fn dispatch(command: &Command) -> Result<ExitCode, Error> {
         Command::List(args) => run_query(&args.filters, None).await,
         Command::Search(args) => run_query(&args.filters, Some((&args.query, args.regex))).await,
         Command::Show(args) => run_show(args).await,
+        Command::Locate(args) => run_locate(args).await,
         Command::Create(args) => run_create(args).await,
         Command::Edit(args) => run_edit(args).await,
         Command::Resolve(args) => run_resolve(args).await,

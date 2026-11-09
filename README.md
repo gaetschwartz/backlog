@@ -26,7 +26,8 @@ backlog edit ID --adopt
 backlog list [-n N] [-s FIELDS] [--priority 1,2] [--tag a,b] [--commit SHA] [--since D] [--until D] [--path TEXT]
              [--glob PATTERN,...] [--resolved | --all | --ready | --blocked] [-r]
 backlog search QUERY [--regex] [same flags as list]
-backlog show ID [-A N] [-B N] [-C N] [-r]
+backlog show ID [-A N] [-B N] [-C N] [--now] [-r]
+backlog locate ID... [-r]
 backlog resolve ID... [--note TEXT]
 backlog reopen ID...
 backlog rm ID...
@@ -82,6 +83,37 @@ A note or query that starts with a dash goes after a double dash: `backlog creat
   (default 3 each, clamped to the file), read from the pinned commit. It reports how many commits the pin is behind
   `HEAD` and whether each file changed since. `show -r` prints the record with expanded `lines` (`n`, `text`, `cited`)
   and the `ref` that was used.
+
+### locate
+
+`backlog locate ID... [-r]` translates every location of an entry from its pinned commit to `HEAD`, because the line numbers
+in an old entry drift as the code moves. `show ID --now` appends the same translation to the normal `show` output (`-r`
+adds a `now` array). `list` and `search` never run it: it starts git processes per file.
+
+Each location gets one status:
+
+- `unchanged`: the lines survive untouched. The new path and range are printed, with `(moved)` when the path changed.
+- `modified`: the lines were edited since. The nearest surviving range is printed and the entry may be stale: a range whose
+  middle was edited keeps its span, a range with a deleted end shrinks to the surviving lines, and an edited line is reported at
+  the place between its unchanged neighbours.
+- `deleted`: the lines are gone; the commit that removed them is named.
+- `file-deleted`: the file is gone or moved out; the commit that removed it is named, and the destination when some of its
+  lines survive elsewhere.
+
+A location without a line range (a whole file or a directory) is translated by path only, following git's rename detection.
+
+```
+$ backlog locate a1b2c3
+a1b2c3  src/a.rs:25  unchanged -> src/b.rs:26 (moved)
+a1b2c3  src/a.rs:30  modified -> src/b.rs:31 (edited in 0f3e9d2a; the entry may be stale)
+a1b2c3  src/a.rs:20  deleted by 7c41be09
+```
+
+`-r` prints an array with one object per entry (`id`, `pinned`, `head`, `locations`); each location has `index`, `old`
+(`path`, `start`, `end`), `status` (`unchanged`, `modified`, `deleted`, `file-deleted`), `new` (same shape, when any),
+`commit` (when any) and `approximate`. When the pinned commit is not an ancestor of `HEAD` (rewritten history) the
+translation falls back to a tree diff, every result has `approximate: true`, and no line-removing commit is named. An entry
+whose pinned commit is missing from the clone is an error naming the id. Resolved entries can be located too.
 
 ### check
 

@@ -63,7 +63,7 @@ fn short(sha: &str) -> &str {
     sha.get(..SHORT_SHA).unwrap_or(sha)
 }
 
-async fn resolve_ref(repo: &Repo, entry: &Entry) -> Result<ResolvedRef, Error> {
+pub async fn resolve_ref(repo: &Repo, entry: &Entry) -> Result<ResolvedRef, Error> {
     {
         let commit = entry.added_at_commit.as_str();
         let pin = entry_ref(entry.id.as_str(), commit);

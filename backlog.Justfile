@@ -15,6 +15,11 @@ search *args:
 show *args:
   backlog show "$@"
 
+# translate an entry's pinned locations to where they are at HEAD
+[no-cd, positional-arguments]
+locate *args:
+  backlog locate "$@"
+
 # create an entry
 [no-cd, positional-arguments]
 create *args:

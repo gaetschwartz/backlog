@@ -14,6 +14,7 @@ pub mod guard;
 pub mod hook;
 pub mod init;
 pub mod lifecycle;
+pub mod locate;
 pub mod lock;
 pub mod migrate;
 pub mod net;
