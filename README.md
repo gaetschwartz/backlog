@@ -20,13 +20,14 @@ backlog init            # inside a git repository
 ## Usage
 
 ```
-backlog create --area ingest --priority 2 "note text" crates/mail/src/idle.rs:123-321 README.md
-backlog edit ID [--area A] [--priority N] [--note TEXT] [--blocked-by IDS] [LOCATION...]
+backlog create --tags ingest --priority 2 "note text" crates/mail/src/idle.rs:123-321 README.md
+backlog edit ID [--tags A,B] [--priority N] [--note TEXT] [--blocked-by IDS] [LOCATION...]
 backlog edit ID --adopt
-backlog list [-n N] [-s FIELDS] [--priority 1,2] [--area a,b] [--commit SHA] [--since D] [--until D] [--path TEXT] [-r]
+backlog list [-n N] [-s FIELDS] [--priority 1,2] [--tag a,b] [--commit SHA] [--since D] [--until D] [--path TEXT] [-r]
 backlog search QUERY [--regex] [same flags as list]
 backlog show ID [-A N] [-B N] [-C N] [-r]
 backlog rm ID...
+backlog tags [-r]
 backlog check [--staged] [-r]
 backlog gc-refs [--dry]
 backlog repair-refs [--dry]
@@ -36,7 +37,7 @@ backlog self update [--check] [--version X.Y.Z]
 backlog migrate [--dry-run] [--remove-vendored]
 ```
 
-A note or query that starts with a dash goes after a double dash: `backlog create --area ui --priority 2 -- "- note" README.md`.
+A note or query that starts with a dash goes after a double dash: `backlog create --tags ui --priority 2 -- "- note" README.md`.
 
 - **Locations** are `path[:start[-end]]`, relative to the repository root. The line spec is read from the text after the
   last colon, and only when it is `digits` or `digits-digits`; otherwise the whole argument is the path. `create` refuses a
@@ -47,14 +48,14 @@ A note or query that starts with a dash goes after a double dash: `backlog creat
   for it is added beside the existing ones; `added` stays). Every edit re-validates and re-seals, and writes nothing when
   validation fails.
 - **`edit --adopt`** is the only way to accept a file edited by hand. It is exclusive with every other option, reads the
-  file as it is on disk, runs the full validation (id equals file name, area in the config, locations resolve at the
+  file as it is on disk, runs the full validation (id equals file name, tags within the configured vocabulary, locations resolve at the
   pinned commit when that commit exists, `added_at_commit` is one of the id's pinned commits when the id has any pin ref),
   and only then re-seals and rewrites the file in canonical formatting. On failure it prints every error and leaves the
   file untouched. Agents must never run it unless the user asks.
-- **`list` and `search`** sort on a comma-separated field list (`priority`, `added`, `area`, `id`; default
+- **`list` and `search`** sort on a comma-separated field list (`priority`, `added`, `id`; default
   `priority,added`). A `-` prefix reverses a field: `--sort=-added`. `id` is always the final key, so the order is total. `--since` and `--until` take a date, a datetime or a duration (`7day`, `2wk`). A
   bare date (`2026-10-05`) means the whole local day: `--since` starts at 00:00 and `--until` ends at 23:59:59.
-  `--path` is a substring of a location path (entries without locations never match); `--commit` is a prefix of
+  `--tag a,b` keeps entries carrying any of the tags, and `search` also matches tags. `--path` is a substring of a location path (entries without locations never match); `--commit` is a prefix of
   `added_at_commit`. Times display in local time.
 - **`-r` / `--raw`** prints the filtered, sorted and limited records (or the check findings) as JSON on stdout, nothing on
   stderr: `backlog list -r | jq '.[] | select(.priority == 1)'`.
@@ -69,7 +70,8 @@ A note or query that starts with a dash goes after a double dash: `backlog creat
 
 - the config (`.config.toml`, required, not sealed) and every entry;
 - the seal of every entry;
-- file name against id, id uniqueness, `blocked_by` targets, areas;
+- file name against id, id uniqueness, `blocked_by` targets, tags (charset, configured vocabulary, `tags_required`);
+- a warning, never an error, for every entry still on an older schema (`N entries on schema 1, run `backlog migrate``) and for an older config;
 - that the backlog directory holds only `<id>.toml` files and `.config.toml`: any other `*.toml` file (a hidden file, a
   name that is not an id) is an error naming the file, and a symlinked entry is an error;
 - the pin ref `refs/backlog/<id>/<added_at_commit>`: an absent ref is only a warning (fresh clones and CI have none), and
@@ -104,8 +106,11 @@ The backlog directory holds `<id>.toml` per entry and `.config.toml`.
 `.config.toml` (not sealed; comments are kept when `backlog init` updates it):
 
 ```toml
-areas = ["ingest", "pipeline", "ui"]
+schema = 2
 min_version = "0.1.0"
+tags_required = 1
+out_of_scope = "warn"
+tags = ["ingest", "pipeline", "ui"]
 
 [install]
 git_hook = true
@@ -117,17 +122,41 @@ justfile = true
 `min_version` is the version gate: every command that reads the config refuses to run when the binary is older, and says
 to run `backlog self update`. `[install]` records what `backlog init` set up, and becomes its defaults on the next run.
 
-### Entry (schema 1)
+### Tags
+
+An entry carries zero or more `tags`: lowercase, `[a-z0-9][a-z0-9_-]*`, deduplicated and sorted when written.
+`.config.toml` decides which are allowed. A missing `tags` key means free tags (any valid name). A present `tags` is a
+closed set, in one of three shapes:
 
 ```toml
-schema = 1
+tags = ["bug", "perf"]            # list: names only
+
+[tags]                            # table: names with descriptions
+bug = "Behaviour that contradicts the documented intent"
+
+[tags.ingest]                     # table value: description, globs, per-tag out_of_scope
+description = "IMAP/IDLE intake"
+globs = ["crates/mail/**"]
+out_of_scope = "deny"
+```
+
+`tags_required` (default 0) is the minimum number of tags per entry; `create --tags a,b` and `edit --tags a,b` (which
+replaces the whole set) refuse names outside a closed set. `backlog tags` prints the vocabulary (`-r` as JSON). `globs`
+and `out_of_scope` are parsed and validated but not applied yet. A schema 1 config with `areas = [...]` is read as a
+closed `tags` set with `tags_required = 1`.
+
+### Entry (schema 2)
+
+```toml
+schema = 2
 id = "a1b2c3"
 added = "2026-10-08T08:00:00Z"
 added_at_commit = "<full sha of HEAD at creation>"
-area = "ingest"
+tags = ["ingest"]
 priority = 2
 note = "..."
 blocked_by = []
+status = "open"
 seal = "<64 hex digits>"
 
 [[locations]]
@@ -145,10 +174,19 @@ directory or a hidden file. `priority` is an integer from 1 (highest) to 5. `cre
 require at least one location; `end` needs `start`, and `start <= end`. Entries migrated from the oldest Nushell schema may
 have no locations (`show` flags them). Unknown fields are rejected, inside locations too. `added` is RFC 3339 UTC.
 
+### Schemas
+
+Entries and the config carry a schema (`schema` in the entry, `schema` in `.config.toml`, missing = 1). Schema 2 replaced
+the single `area` by `tags` and added `status`. Any version can be read: the file is parsed with the frozen definition of
+its own schema, its seal is verified with that schema's formula, and it is upgraded in memory. Reads (`list`, `show`,
+`search`, `check`) never write. A change to an entry (`create`, `edit`, `edit --adopt`) rewrites that one file on the
+latest schema with a new seal, so a directory can hold several schemas at once. An entry on a schema newer than the
+binary is refused with a hint to run `backlog self update`.
+
 ### The seal
 
 `seal` is the lowercase hex SHA-256 of the compact JSON of the entry without `seal`: fields in a fixed order
-(`schema, id, added, added_at_commit, area, priority, locations, note, blocked_by`). It covers values, not file
+(`schema, id, added, added_at_commit, tags, priority, locations, note, blocked_by, status, resolved, resolved_at_commit, resolution`; the last three are omitted while the entry is open). Entries on an older schema keep the seal formula of their own schema, which is verified before the entry is upgraded in memory. It covers values, not file
 formatting, so reformatting or reordering keys keeps it valid, and any value change breaks it. Entries are changed only
 through `backlog create|edit|rm`. A hand edit is re-accepted only through `backlog edit <id> --adopt`, which the user
 runs. **Agents must never read, copy or recompute a seal, and never run `--adopt` unless the user asks.**
@@ -271,12 +309,12 @@ Run it inside a git repository to set it up for `backlog`:
 backlog init
 ```
 
-It asks, with the default shown: the backlog directory (`backlog`), the areas (`general`, only when
-`.config.toml` does not exist yet), and whether to install the git pre-commit hook, the Claude Code hooks, the Claude
+It asks, with the default shown: the backlog directory (`backlog`), the tags (a comma list, empty for free tags) and the minimum tags per entry (`0`, or `1` with a list), only when
+`.config.toml` does not exist yet, and whether to install the git pre-commit hook, the Claude Code hooks, the Claude
 Code skill, and the justfile module (all yes). Before it writes anything it prints the plan, naming every file it will
 create or change, and asks for confirmation. It then writes:
 
-- `<backlog dir>/.config.toml` (only when absent: `areas` and `min_version`, the running version) and always the
+- `<backlog dir>/.config.toml` (only when absent: `schema`, `tags`, `tags_required` and `min_version`, the running version) and always the
   `[install]` record of the answers;
 - `<git common dir>/hooks/pre-commit`, the shim described under "Git pre-commit hook";
 - the hooks in `.claude/settings.json`, merged with the existing JSON: other keys and other hooks are never touched, a key
@@ -292,7 +330,8 @@ Running it again changes nothing and says `already up to date` per item; the rec
 |---|---|
 | `--yes`, `-y` | take the default (or the recorded answer) for every question and skip the confirmation; without a terminal and without `--yes` it fails instead of waiting |
 | `--dry-run` | print the plan and change nothing |
-| `--areas a,b` | the areas of a new backlog |
+| `--tags a,b` | the closed tag set of a new backlog (omitted: any tag is accepted) |
+| `--tags-required N` | the minimum number of tags per entry of a new backlog |
 | `--dir PATH` | the backlog directory (relative to the current directory) |
 | `--no-git-hook`, `--no-claude-hook`, `--no-skill`, `--no-justfile` | leave that feature out (the positive forms `--git-hook`, ... answer yes without asking) |
 | `--force-skill` | overwrite a `SKILL.md` that backlog does not manage |
@@ -431,7 +470,7 @@ this binary, comparing parsed outputs, rendered text, exit codes and git refs. 5
 | `search` (plain, `--regex`, filters, invalid regex) | 31 | identical |
 | `show` (context flags, `-r`, legacy entry, errors) | 23 | identical |
 | `check` clean, `-r`, `--staged` | 3 | identical |
-| `check` with injected defects (tampered seal, missing pin ref, bad location, range past EOF, directory with lines, unknown commit, unknown area/blocker, self blocker, bad priority, duplicate id, stray, symlink, unparseable file, deleted tracked entry, staged deletion, missing/empty config, renamed file, no repository, legacy flat ref; each case checked as `-r` findings and as text/exit code) | 60 | same findings, level and place; messages equal except parse-error wording |
+| `check` with injected defects (tampered seal, missing pin ref, bad location, range past EOF, directory with lines, unknown commit, unknown tag/blocker, self blocker, bad priority, duplicate id, stray, symlink, unparseable file, deleted tracked entry, staged deletion, missing/empty config, renamed file, no repository, legacy flat ref; each case checked as `-r` findings and as text/exit code) | 60 | same findings, level and place; messages equal except parse-error wording |
 | `create` (all fields, multi-line/unicode notes, dash note, every refusal) | 37 | identical entries and refs, same exit codes |
 | `edit` (every field, repin, legacy entry, refusals, `--adopt` and its identity checks) | 44 | identical results |
 | `rm` (one, many, unknown, refs kept by another branch), `gc-refs`, `repair-refs`, legacy flat refs | 23 | identical |

@@ -126,7 +126,7 @@ mod tests {
     fn empty_answers_take_the_defaults() {
         let mut prompter = prompter("\n\n", true);
         assert_eq!(
-            prompter.text("areas", "general").ok().as_deref(),
+            prompter.text("tags", "general").ok().as_deref(),
             Some("general")
         );
         assert_eq!(prompter.confirm("hook", true).ok(), Some(true));

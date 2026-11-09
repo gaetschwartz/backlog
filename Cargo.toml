@@ -24,6 +24,7 @@ chrono = { version = "0.4.45", default-features = false, features = ["std", "clo
 clap = { version = "4.6.7", features = ["derive", "env", "wrap_help"] }
 dtparse = "2.0.1"
 getrandom = "0.3"
+globset = "0.4.21"
 jiff = { version = "0.2.38", features = ["serde"] }
 nu-protocol = { version = "0.116.1", default-features = false, optional = true }
 nuon = { version = "0.116.1", default-features = false, optional = true }
@@ -33,7 +34,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
 tokio = { version = "1.54.1", features = ["io-std", "rt-multi-thread", "process", "macros", "fs", "io-util", "sync", "time"] }
-toml = "1.1.8"
+toml = { version = "1.1.8", features = ["preserve_order"] }
 toml_edit = "0.25.17"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

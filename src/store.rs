@@ -6,8 +6,9 @@ use tokio::task::JoinSet;
 use tracing::debug;
 
 use crate::dir::{CONFIG_FILE, ENTRY_EXTENSION};
-use crate::entry::{Entry, EntryId, is_valid_id};
+use crate::entry::{EntryId, is_valid_id};
 use crate::error::Error;
+use crate::schema::{self, Entry};
 
 pub const ID_BYTES: usize = 3;
 const TEMP_MARK: &str = "tmp";
@@ -80,19 +81,7 @@ pub fn stem_of(file: &str) -> &str {
 }
 
 pub fn parse_entry(text: &str) -> Result<Entry, String> {
-    toml::from_str::<Entry>(text).map_err(|error| describe_parse_error(text, &error))
-}
-
-fn describe_parse_error(text: &str, error: &toml::de::Error) -> String {
-    match error.span() {
-        Some(span) => {
-            let line = text
-                .get(..span.start)
-                .map_or(1, |head| head.matches('\n').count() + 1);
-            format!("line {line}: {}", error.message())
-        }
-        None => error.message().to_owned(),
-    }
+    schema::parse(text).map(|parsed| parsed.entry)
 }
 
 pub fn render_entry(entry: &Entry) -> Result<String, Error> {
@@ -102,6 +91,24 @@ pub fn render_entry(entry: &Entry) -> Result<String, Error> {
 pub struct FileEntry {
     pub file: String,
     pub outcome: Result<Entry, String>,
+    pub schema: Option<u32>,
+}
+
+impl FileEntry {
+    pub fn from_text(file: String, text: Result<String, String>) -> Self {
+        match text.and_then(|text| schema::parse(&text)) {
+            Ok(parsed) => Self {
+                file,
+                outcome: Ok(parsed.entry),
+                schema: Some(parsed.schema),
+            },
+            Err(message) => Self {
+                file,
+                outcome: Err(message),
+                schema: None,
+            },
+        }
+    }
 }
 
 pub async fn read_files(dir: &Utf8Path) -> Vec<FileEntry> {
@@ -114,28 +121,24 @@ pub async fn read_files(dir: &Utf8Path) -> Vec<FileEntry> {
     for (index, name) in names.iter().cloned().enumerate() {
         let dir = Arc::clone(&dir);
         tasks.spawn(async move {
-            let outcome = match tokio::fs::read(dir.join(&name)).await {
+            let text = match tokio::fs::read(dir.join(&name)).await {
                 Err(source) => Err(source.to_string()),
-                Ok(bytes) => match String::from_utf8(bytes) {
-                    Ok(text) => parse_entry(&text),
-                    Err(error) => Err(error.to_string()),
-                },
+                Ok(bytes) => String::from_utf8(bytes).map_err(|error| error.to_string()),
             };
-            (index, outcome)
+            (index, FileEntry::from_text(name, text))
         });
     }
-    let mut outcomes: Vec<Option<Result<Entry, String>>> = (0..names.len()).map(|_| None).collect();
+    let mut files: Vec<Option<FileEntry>> = names.iter().map(|_| None).collect();
     while let Some(joined) = tasks.join_next().await {
-        if let Ok((index, outcome)) = joined {
-            outcomes[index] = Some(outcome);
+        if let Ok((index, file)) = joined {
+            files[index] = Some(file);
         }
     }
     names
         .into_iter()
-        .zip(outcomes)
-        .map(|(file, outcome)| FileEntry {
-            file,
-            outcome: outcome.unwrap_or_else(|| Err("read task failed".to_owned())),
+        .zip(files)
+        .map(|(name, file)| {
+            file.unwrap_or_else(|| FileEntry::from_text(name, Err("read task failed".to_owned())))
         })
         .collect()
 }

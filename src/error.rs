@@ -148,7 +148,8 @@ impl Error {
             )],
             Self::MissingConfig { .. } => {
                 vec![
-                    "create it with the allowed areas, e.g. {areas: [ingest, pipeline]}".to_owned(),
+                    "create it with `backlog init`, e.g. `backlog init --tags ingest,pipeline`"
+                        .to_owned(),
                 ]
             }
             Self::ConfigInvalid { problems, .. } => vec![problems.join("; ")],

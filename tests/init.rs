@@ -7,6 +7,7 @@ use backlog::init::{
     self, InitArgs, LinePrompter, Outcome, SkipReason, Style, claude, git_hook, justfile, skill,
 };
 use backlog::version::Version;
+use backlog::vocab::Vocabulary;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde_json::Value;
 use tempfile::TempDir;
@@ -86,7 +87,8 @@ async fn init_sets_everything_up_and_a_second_run_changes_nothing() {
 
     let config =
         Config::parse(&read(&root.join("backlog/.config.toml")), "config").expect("valid config");
-    assert_eq!(config.areas, vec!["general".to_owned()]);
+    assert_eq!(config.tags, None);
+    assert_eq!(config.tags_required, 0);
     assert_eq!(
         config.install,
         Some(Install {
@@ -138,7 +140,7 @@ async fn init_honours_flags_and_remembers_recorded_answers() {
     let fixture = fixture();
     let root = &fixture.root;
     let args = InitArgs {
-        areas: Some(vec!["ui".to_owned(), "core".to_owned()]),
+        tags: Some(vec!["ui".to_owned(), "core".to_owned()]),
         dir: Some(Utf8PathBuf::from("docs/backlog")),
         no_git_hook: true,
         no_skill: true,
@@ -149,7 +151,11 @@ async fn init_honours_flags_and_remembers_recorded_answers() {
     assert!(!root.join(".claude/skills").exists());
     let config = Config::parse(&read(&root.join("docs/backlog/.config.toml")), "config")
         .expect("valid config");
-    assert_eq!(config.areas, vec!["ui".to_owned(), "core".to_owned()]);
+    assert_eq!(
+        config.tags,
+        Some(Vocabulary::from_names(["ui".to_owned(), "core".to_owned()]))
+    );
+    assert_eq!(config.tags_required, 1);
     assert_eq!(
         config.install,
         Some(Install {
@@ -204,19 +210,19 @@ async fn dry_run_and_missing_terminal_write_nothing() {
 }
 
 #[tokio::test]
-async fn an_existing_config_keeps_its_areas_and_comments() {
+async fn an_existing_config_keeps_its_tags_and_comments() {
     let fixture = fixture();
     let root = &fixture.root;
     fs::create_dir_all(root.join("backlog")).expect("mkdir");
     fs::write(
         root.join("backlog/.config.toml"),
-        "# the areas\nareas = [\"ingest\"]\nmin_version = \"0.0.1\"\n",
+        "# the tags\nschema = 2\ntags = [\"ingest\"]\nmin_version = \"0.0.1\"\n",
     )
     .expect("write");
     run_init(
         root,
         &InitArgs {
-            areas: Some(vec!["other".to_owned()]),
+            tags: Some(vec!["other".to_owned()]),
             ..yes()
         },
     )
@@ -224,9 +230,12 @@ async fn an_existing_config_keeps_its_areas_and_comments() {
     .expect("init");
     let text = read(&root.join("backlog/.config.toml"));
     let config = Config::parse(&text, "config").expect("valid");
-    assert_eq!(config.areas, vec!["ingest".to_owned()]);
+    assert_eq!(
+        config.tags,
+        Some(Vocabulary::from_names(["ingest".to_owned()]))
+    );
     assert_eq!(config.min_version.as_deref(), Some("0.0.1"));
-    assert!(text.starts_with("# the areas\n"));
+    assert!(text.starts_with("# the tags\n"));
     assert!(config.install.is_some());
 }
 
@@ -559,7 +568,7 @@ fn the_install_record_never_lowers_min_version_and_keeps_comments() {
     fs::create_dir_all(&dir).expect("mkdir");
     fs::write(
         dir.join(".config.toml"),
-        "# keep\nareas = [\"a\"]\nmin_version = \"0.0.9\"\n",
+        "# keep\nschema = 2\ntags = [\"a\"]\nmin_version = \"0.0.9\"\n",
     )
     .expect("write");
     let install = Install {

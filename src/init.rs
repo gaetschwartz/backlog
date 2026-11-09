@@ -15,6 +15,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 pub use self::change::{Change, FeaturePlan, Outcome, SkipReason};
 use self::prompt::Asker;
 pub use self::prompt::{LinePrompter, Prompter};
+use self::record::TagSetup;
 pub use self::skill::SkillPolicy;
 pub use self::style::Style;
 use crate::config::{Config, Install};
@@ -22,8 +23,7 @@ use crate::dir::{self, CONFIG_FILE, DEFAULT_DIR_NAME};
 use crate::error::Error;
 use crate::git::{self, Git};
 use crate::version::Version;
-
-pub const DEFAULT_AREA: &str = "general";
+use crate::vocab::normalize_ordered;
 
 const LABEL_GIT_HOOK: &str = "cannot install the git hook";
 const LABEL_CLAUDE_HOOK: &str = "cannot update the Claude Code settings";
@@ -35,7 +35,9 @@ const LABEL_APPLY: &str = "cannot write the changes";
 #[derive(clap::Args, Clone, Debug, Default)]
 pub struct InitArgs {
     #[arg(long, value_delimiter = ',', value_name = "A,B")]
-    pub areas: Option<Vec<String>>,
+    pub tags: Option<Vec<String>>,
+    #[arg(long, value_name = "N")]
+    pub tags_required: Option<usize>,
     #[arg(long, value_name = "PATH")]
     pub dir: Option<Utf8PathBuf>,
     #[arg(long, overrides_with = "no_git_hook")]
@@ -243,24 +245,36 @@ fn resolve_dir(
     within_root(root, &root.join(answer))
 }
 
-fn resolve_areas(args: &InitArgs, asker: &mut Asker<'_>) -> Result<Vec<String>, Error> {
-    let raw = match &args.areas {
-        Some(areas) => areas.clone(),
+fn resolve_tags(args: &InitArgs, asker: &mut Asker<'_>) -> Result<TagSetup, Error> {
+    let raw = match &args.tags {
+        Some(tags) => tags.clone(),
         None => asker
-            .text("Areas of the backlog, comma separated", DEFAULT_AREA)?
+            .text("Tags of the backlog, comma separated (empty: any tag)", "")?
             .split(',')
             .map(str::to_owned)
             .collect(),
     };
-    let areas: Vec<String> = raw
+    let raw: Vec<String> = raw
         .iter()
-        .map(|area| area.trim().to_owned())
-        .filter(|area| !area.is_empty())
+        .map(|tag| tag.trim().to_owned())
+        .filter(|tag| !tag.is_empty())
         .collect();
-    if areas.is_empty() {
-        return Err(Error::usage("at least one area is required"));
-    }
-    Ok(areas)
+    let tags = normalize_ordered(&raw).map_err(|problems| Error::ConfigInvalid {
+        label: "the tags".to_owned(),
+        problems,
+    })?;
+    let required = match args.tags_required {
+        Some(required) => required,
+        None => {
+            let default = if tags.is_empty() { "0" } else { "1" };
+            let answer = asker.text("Minimum tags per entry", default)?;
+            answer
+                .trim()
+                .parse()
+                .map_err(|_| Error::usage(format!("invalid tags_required {answer:?}")))?
+        }
+    };
+    Ok(TagSetup { tags, required })
 }
 
 fn ask_toggle(
@@ -340,14 +354,17 @@ pub async fn execute(
     };
     let recorded = existing.as_ref().and_then(|config| config.install.clone());
     let mut notes = Vec::new();
-    let areas = match &existing {
+    let tag_setup = match &existing {
         Some(_) => {
-            if args.areas.is_some() {
-                notes.push("--areas ignored: the config exists and keeps its areas".to_owned());
+            if args.tags.is_some() || args.tags_required.is_some() {
+                notes.push(
+                    "--tags and --tags-required ignored: the config exists and keeps its tags"
+                        .to_owned(),
+                );
             }
             None
         }
-        None => Some(resolve_areas(args, &mut asker)?),
+        None => Some(resolve_tags(args, &mut asker)?),
     };
     let install = Install {
         git_hook: ask_toggle(
@@ -384,7 +401,7 @@ pub async fn execute(
     let plans = vec![
         (
             Feature::Config,
-            record::plan(&dir, &install, Version::current(), areas.as_deref())?,
+            record::plan(&dir, &install, Version::current(), tag_setup.as_ref())?,
         ),
         (
             Feature::GitHook,

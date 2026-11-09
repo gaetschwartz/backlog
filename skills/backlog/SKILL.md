@@ -1,6 +1,6 @@
 ---
 name: backlog
-description: Use the project backlog (the backlog command line). Use when you find a bug, data loss, stale doc or shortcut worth recording; before touching an area, to see what is already recorded; when work finishes an entry; or when a backlog check or hook reports a problem. The backlog lists outstanding work only, one sealed file per entry.
+description: Use the project backlog (the backlog command line). Use when you find a bug, data loss, stale doc or shortcut worth recording; before touching a part of the code, to see what is already recorded; when work finishes an entry; or when a backlog check or hook reports a problem. The backlog lists outstanding work only, one sealed file per entry.
 ---
 <!-- managed by backlog init -->
 
@@ -22,36 +22,37 @@ holding a `.config.toml` found upward from the current directory, or `$BACKLOG_P
 
 ## When to use it
 
-- **Before touching an area:** `backlog search <text>` (matches note, location paths, id and area) and
+- **Before touching a part of the code:** `backlog search <text>` (matches note, location paths, id and tags) and
   `backlog list --path <dir>` (matches structured location paths only, so it misses an entry that names a path in its
   note alone). Read an entry with `backlog show <id>`.
-- **You find a defect:** record it at once with `create`. See "What you may add".
+- **You find a defect:** run `backlog tags` to see the allowed tags, then record it at once with `create`. See "What you may add".
 - **You finish work an entry describes:** `backlog rm <id>` the moment it is genuinely done.
 - **A check or hook message mentions the backlog:** see "Recovering".
 
 ## Commands
 
 ```
-backlog create --area A --priority N [--blocked-by IDS] "note" path[:start[-end]]...
-backlog edit ID [--area A] [--priority N] [--note TEXT] [--blocked-by IDS] [LOCATION...]
-backlog list [-n N] [-s FIELDS] [--priority 1,2] [--area a,b] [--commit SHA] [--since D] [--until D] [--path TEXT] [-r]
+backlog create --tags A,B --priority N [--blocked-by IDS] "note" path[:start[-end]]...
+backlog edit ID [--tags A,B] [--priority N] [--note TEXT] [--blocked-by IDS] [LOCATION...]
+backlog list [-n N] [-s FIELDS] [--priority 1,2] [--tag a,b] [--commit SHA] [--since D] [--until D] [--path TEXT] [-r]
 backlog search QUERY [--regex] [same flags as list]
 backlog show ID [-A N] [-B N] [-C N] [-r]
 backlog rm ID...
+backlog tags [-r]
 backlog check [--staged] [-r]
 backlog repair-refs [--dry]
 backlog gc-refs [--dry]
 ```
 
-- A note or query that starts with a dash goes after a double dash: `backlog create --area ui --priority 2 -- "- note" README.md`.
+- A note or query that starts with a dash goes after a double dash: `backlog create --tags ui --priority 2 -- "- note" README.md`.
 - `create` prints the new id. At least one location is required. A location is `path[:start[-end]]` relative to the
   repository root; `create` refuses a missing path, a range past the end of the file at `HEAD`, and line numbers on a file
   with uncommitted changes (cite the bare path, or commit first).
 - `edit` changes only the fields given; locations given as arguments replace the whole list and re-pin the entry to
-  `HEAD`. `--blocked-by ""` clears the list.
-- `list` and `search` sort with `-s` (`priority`, `added`, `area`, `id`; a `-` prefix reverses; default `priority,added`).
+  `HEAD`. `--blocked-by ""` clears the list. `--tags` replaces the whole tag set.
+- `list` and `search` sort with `-s` (`priority`, `added`, `id`; a `-` prefix reverses; default `priority,added`).
   `-r` prints JSON for filtering: `backlog list -r | jq '.[] | select(.priority == 1)'`.
-- The valid areas are listed in `backlog/.config.toml` (`areas`). `--priority` is an integer from 1 (highest) to 5.
+- `backlog tags` lists the allowed tags (a closed set, or free names of lowercase letters, digits, `_` and `-`) and how many an entry needs; `create` fails when `--tags` is missing or outside the set. `--priority` is an integer from 1 (highest) to 5.
 - `backlog self update`, `backlog init` and `backlog migrate` change the installation or the repository setup; run them
   only when the user asks.
 
@@ -94,6 +95,7 @@ it never blocks a command, and the command line keeps working.
 | `the entry file ... is missing but this branch tracks it` | The file was deleted by hand while its pin refs still exist. `git restore <file>`. |
 | `this checkout deletes entry ... pin refs are kept` or `the staged change deletes entry ...` (warning) | A `backlog rm` removed an entry that another branch or worktree still pins. Nothing is wrong: commit the deletion. `backlog gc-refs` drops the refs later. |
 | `no pin ref ...` (warning) | A fresh clone or CI has no pin refs. `backlog repair-refs` recreates them for this checkout. |
+| `N entries on schema 1, run backlog migrate` (warning) | Some entries are on an older schema. Reading works; changing an entry upgrades just that file. Tell the user; `migrate` is theirs to run. |
 | `legacy pin ref` | The repository still has refs from the Nushell tool. Tell the user to run `backlog migrate` once. |
 | `not an entry file` or `symlink` | A stray or linked file sits in the backlog directory. Name it to the user instead of deleting it; the user decides. |
 | `location: ...` | A cited path or range no longer resolves at the pinned commit. Fix it with `backlog edit <id> <location>...`, or `rm` the entry if it is obsolete. |

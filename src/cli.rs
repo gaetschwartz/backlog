@@ -46,6 +46,8 @@ pub enum Command {
     Edit(EditArgs),
     /// Remove entries
     Rm(RmArgs),
+    /// List the tag vocabulary
+    Tags(TagsArgs),
     /// Validate the backlog
     Check(CheckArgs),
     /// Delete pin refs that nothing names any more
@@ -70,13 +72,14 @@ pub struct FilterArgs {
     /// Keep at most N entries
     #[arg(short = 'n', long)]
     pub limit: Option<i64>,
-    /// Comma-separated sort fields: priority, added, area, id; a `-` prefix reverses
+    /// Comma-separated sort fields: priority, added, id; a `-` prefix reverses
     #[arg(short = 's', long, allow_hyphen_values = true)]
     pub sort: Option<String>,
     #[arg(long)]
     pub priority: Option<String>,
+    /// Comma-separated tags; keeps entries that carry any of them
     #[arg(long)]
-    pub area: Option<String>,
+    pub tag: Option<String>,
     /// Prefix of added_at_commit
     #[arg(long)]
     pub commit: Option<String>,
@@ -128,8 +131,12 @@ pub struct CreateArgs {
     pub note: String,
     /// path[:start[-end]], relative to the repository root
     pub locations: Vec<String>,
+    /// Comma-separated tags; `backlog tags` lists the vocabulary
     #[arg(long)]
-    pub area: Option<String>,
+    pub tags: Option<String>,
+    /// Do not add tags inferred from the locations
+    #[arg(long)]
+    pub no_infer: bool,
     #[arg(long)]
     pub priority: Option<i64>,
     #[arg(long)]
@@ -140,8 +147,9 @@ pub struct CreateArgs {
 pub struct EditArgs {
     pub id: String,
     pub locations: Vec<String>,
+    /// Comma-separated tags; replaces the whole set
     #[arg(long)]
-    pub area: Option<String>,
+    pub tags: Option<String>,
     #[arg(long)]
     pub priority: Option<i64>,
     #[arg(long, allow_hyphen_values = true)]
@@ -151,6 +159,13 @@ pub struct EditArgs {
     /// Accept a file edited by hand (the user runs this, never an agent)
     #[arg(long)]
     pub adopt: bool,
+}
+
+#[derive(Args)]
+pub struct TagsArgs {
+    /// Print JSON
+    #[arg(short = 'r', long)]
+    pub raw: bool,
 }
 
 #[derive(Args)]
@@ -227,7 +242,10 @@ fn build_query(filters: &FilterArgs, search: Option<(&str, bool)>) -> Result<Que
             .as_deref()
             .map(parse_priorities)
             .transpose()?,
-        area: filters.area.as_deref().map(parse_csv),
+        tags: filters
+            .tag
+            .as_deref()
+            .map(|text| parse_csv(text).iter().map(|t| t.to_lowercase()).collect()),
         commit: filters.commit.clone(),
         since: filters
             .since
@@ -273,10 +291,6 @@ async fn run_show(args: &ShowArgs) -> Result<ExitCode, Error> {
 }
 
 async fn run_create(args: &CreateArgs) -> Result<ExitCode, Error> {
-    let area = args
-        .area
-        .as_deref()
-        .ok_or_else(|| Error::usage("--area is required"))?;
     let priority = args
         .priority
         .ok_or_else(|| Error::usage("--priority is required"))?;
@@ -291,11 +305,12 @@ async fn run_create(args: &CreateArgs) -> Result<ExitCode, Error> {
         .as_deref()
         .map(parse_csv)
         .unwrap_or_default();
+    let tags: Vec<String> = args.tags.as_deref().map(parse_csv).unwrap_or_default();
     let repo = open_repo().await?;
     let id = create_entry(
         &repo,
         &NewEntry {
-            area,
+            tags: &tags,
             priority,
             blocked_by: &blocked,
             note: &args.note,
@@ -327,9 +342,19 @@ async fn run_rm(args: &RmArgs) -> Result<ExitCode, Error> {
     Ok(ExitCode::SUCCESS)
 }
 
+async fn run_tags(args: &TagsArgs) -> Result<ExitCode, Error> {
+    let config = Config::load(&backlog_dir()?).await?;
+    if args.raw {
+        print_json(&crate::tags::to_json(&config))?;
+    } else {
+        println!("{}", crate::tags::render(&config));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 async fn run_edit(args: &EditArgs) -> Result<ExitCode, Error> {
     let repo = open_repo().await?;
-    let given = args.area.is_some()
+    let given = args.tags.is_some()
         || args.priority.is_some()
         || args.note.is_some()
         || args.blocked_by.is_some();
@@ -347,7 +372,7 @@ async fn run_edit(args: &EditArgs) -> Result<ExitCode, Error> {
         return Ok(ExitCode::SUCCESS);
     }
     let changes = Changes {
-        area: args.area.clone(),
+        tags: args.tags.as_deref().map(parse_csv),
         priority: args.priority,
         note: args.note.clone(),
         blocked_by: args.blocked_by.as_deref().map(parse_csv),
@@ -530,6 +555,7 @@ pub async fn dispatch(command: &Command) -> Result<ExitCode, Error> {
         Command::Create(args) => run_create(args).await,
         Command::Edit(args) => run_edit(args).await,
         Command::Rm(args) => run_rm(args).await,
+        Command::Tags(args) => run_tags(args).await,
         Command::Check(args) => run_check(args).await,
         Command::GcRefs(args) => run_gc_refs(args).await,
         Command::RepairRefs(args) => run_repair_refs(args).await,

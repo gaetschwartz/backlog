@@ -8,6 +8,7 @@ use crate::config::{Config, Install};
 use crate::dir::CONFIG_FILE;
 use crate::error::Error;
 use crate::version::Version;
+use crate::vocab::Vocabulary;
 
 const KEY_INSTALL: &str = "install";
 const KEY_MIN_VERSION: &str = "min_version";
@@ -15,6 +16,11 @@ const KEY_GIT_HOOK: &str = "git_hook";
 const KEY_CLAUDE_HOOK: &str = "claude_hook";
 const KEY_SKILL: &str = "skill";
 const KEY_JUSTFILE: &str = "justfile";
+
+pub struct TagSetup {
+    pub tags: Vec<String>,
+    pub required: usize,
+}
 
 fn install_pairs(install: &Install) -> [(&'static str, bool); 4] {
     [
@@ -43,25 +49,35 @@ pub fn plan(
     dir: &Utf8Path,
     install: &Install,
     min_version: Version,
-    areas_if_new: Option<&[String]>,
+    tags_if_new: Option<&TagSetup>,
 ) -> Result<FeaturePlan, Error> {
     let path = dir.join(CONFIG_FILE);
     let Some(text) =
         files::read_optional(&path).map_err(|e| Error::wrap("cannot read the config", e))?
     else {
-        let Some(areas) = areas_if_new else {
+        let Some(setup) = tags_if_new else {
             return Err(Error::MissingConfig { path });
         };
-        let mut config = Config::new(areas.to_vec(), min_version);
+        let vocabulary =
+            (!setup.tags.is_empty()).then(|| Vocabulary::from_names(setup.tags.iter().cloned()));
+        let mut config = Config::new(vocabulary, setup.required, min_version);
         let problems = config.problems();
         if !problems.is_empty() {
             return Err(Error::ConfigInvalid {
-                label: "the areas".to_owned(),
+                label: "the tags".to_owned(),
                 problems,
             });
         }
         config.install = Some(install.clone());
-        let detail = format!("areas: {}", areas.join(", "));
+        let detail = if setup.tags.is_empty() {
+            format!("free tags, {} required", setup.required)
+        } else {
+            format!(
+                "tags: {}, {} required",
+                setup.tags.join(", "),
+                setup.required
+            )
+        };
         let change = Change::write(&path, config.render()?, FileMode::Regular, false);
         return Ok(FeaturePlan::with_changes(vec![change]).with_detail(detail));
     };

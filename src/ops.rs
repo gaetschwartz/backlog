@@ -3,20 +3,36 @@ use std::collections::HashSet;
 use jiff::Timestamp;
 
 use crate::config::Config;
-use crate::entry::{CommitSha, Entry, EntryId, Location, SCHEMA, Validation, is_valid_id};
+use crate::entry::{CommitSha, EntryId, Location, is_valid_id};
 use crate::error::Error;
 use crate::lock::with_entry_lock;
 use crate::refs::{pin_ref, pinned_ids, reject_legacy_refs, unpin_unheld};
 use crate::repo::Repo;
 use crate::resolve::check_new_location;
+use crate::schema::{Entry, LATEST};
 use crate::store::{entry_ids_on_disk, entry_path, new_id, parse_entry, read_all, write_entry};
+use crate::vocab::normalize_tags;
 
 pub struct NewEntry<'a> {
-    pub area: &'a str,
+    pub tags: &'a [String],
     pub priority: i64,
     pub blocked_by: &'a [String],
     pub note: &'a str,
     pub locations: &'a [String],
+}
+
+pub fn missing_tags(config: &Config, given: usize) -> Error {
+    let allowed = match &config.tags {
+        Some(vocabulary) => format!("allowed tags: {}", vocabulary.names().join(", ")),
+        None => "any tag name is allowed: lowercase letters, digits, `_` and `-`".to_owned(),
+    };
+    Error::usage_with_help(
+        format!(
+            "at least {} tag(s) required, got {given}; pass --tags a,b",
+            config.tags_required
+        ),
+        allowed,
+    )
 }
 
 fn whole_second_now() -> Timestamp {
@@ -37,6 +53,10 @@ pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<EntryId, Er
             "path[:start[-end]]",
         ));
     }
+    let tags = normalize_tags(new.tags).map_err(|problems| Error::CannotCreate { problems })?;
+    if tags.len() < config.tags_required {
+        return Err(missing_tags(&config, tags.len()));
+    }
     let existing = read_all(&repo.dir).await;
     let ids: Vec<EntryId> = existing.iter().map(|e| e.id.clone()).collect();
     let mut taken: HashSet<String> = entry_ids_on_disk(&repo.dir).into_iter().collect();
@@ -44,23 +64,20 @@ pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<EntryId, Er
     let id = new_id(&taken)?;
     let commit = repo.git.head_sha().await?;
     let entry = Entry {
-        schema: SCHEMA,
+        schema: LATEST,
         id: id.clone(),
         added: whole_second_now(),
         added_at_commit: CommitSha::new(commit.clone()),
-        area: new.area.to_owned(),
+        tags,
         priority: new.priority,
         note: new.note.to_owned(),
         blocked_by: new.blocked_by.iter().map(EntryId::new).collect(),
         seal: String::new(),
         locations: parsed.clone(),
+        resolution: None,
     }
     .sealed();
-    let options = Validation {
-        areas: Some(&config.areas),
-        ids: Some(&ids),
-        ignore_seal: false,
-    };
+    let options = config.validation(Some(&ids), false);
     let mut problems = entry.validate(&options);
     for location in &parsed {
         problems.extend(check_new_location(&repo.git, location).await?);

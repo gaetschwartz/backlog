@@ -1,9 +1,10 @@
 use serde::Serialize;
 
-use crate::entry::{Entry, EntryId, Location, entry_ref};
+use crate::entry::{EntryId, Location, entry_ref};
 use crate::error::Error;
-use crate::query::{date_time_part, priority_label};
+use crate::query::{date_time_part, priority_label, tags_label};
 use crate::repo::Repo;
+use crate::schema::Entry;
 
 pub const DEFAULT_CONTEXT: usize = 3;
 const SHORT_SHA: usize = 8;
@@ -240,7 +241,7 @@ impl Expanded {
                 "{}  {}  {}  {}",
                 entry.id,
                 priority_label(entry.priority),
-                entry.area,
+                tags_label(&entry.tags),
                 date_time_part(entry.added)
             ),
             format!("ref: {provenance}"),

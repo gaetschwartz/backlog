@@ -1,10 +1,11 @@
 use std::collections::HashSet;
 
 use crate::conc::{GIT_CONCURRENCY, map_concurrent};
-use crate::entry::{Entry, entry_ref, id_ref, is_full_commit, is_valid_id};
+use crate::entry::{entry_ref, id_ref, is_full_commit, is_valid_id};
 use crate::error::Error;
 use crate::git::PinRef;
 use crate::repo::Repo;
+use crate::schema::Entry;
 use crate::store::{entry_path, is_entry_name, parse_entry, read_files};
 
 pub const STAGING_PREFIX: &str = "refs/backlog-migrate/";

@@ -3,7 +3,11 @@ use nu_protocol::{Record, Value};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::entry::{CommitSha, Entry, EntryId, Location, SCHEMA};
+use crate::entry::{CommitSha, EntryId, Location};
+use crate::schema::Entry;
+use crate::schema::Validation;
+use crate::schema::v1::EntryV1;
+use crate::vocab::Vocabulary;
 
 pub const OLD_CONFIG_FILE: &str = ".config.nuon";
 pub const OLD_ENTRY_EXTENSION: &str = "nuon";
@@ -166,7 +170,12 @@ fn location_of(value: &Value) -> Result<Location, String> {
     })
 }
 
-pub fn convert_entry(stem: &str, text: &str, areas: &[String]) -> Result<Entry, Vec<String>> {
+pub fn convert_entry(
+    stem: &str,
+    text: &str,
+    vocabulary: Option<&Vocabulary>,
+    tags_required: usize,
+) -> Result<Entry, Vec<String>> {
     let value = parse_record(text).map_err(|message| vec![message])?;
     let record = value
         .as_record()
@@ -243,8 +252,8 @@ pub fn convert_entry(stem: &str, text: &str, areas: &[String]) -> Result<Entry, 
     if !problems.is_empty() {
         return Err(problems);
     }
-    let entry = Entry {
-        schema: SCHEMA,
+    let entry = EntryV1 {
+        schema: 1,
         id: EntryId::new(id),
         added,
         added_at_commit: CommitSha::new(commit),
@@ -255,10 +264,11 @@ pub fn convert_entry(stem: &str, text: &str, areas: &[String]) -> Result<Entry, 
         seal: String::new(),
         locations,
     }
+    .upgrade()
     .sealed();
-    let known_areas = areas.to_vec();
-    let mut conversion_problems = entry.validate(&crate::entry::Validation {
-        areas: Some(&known_areas),
+    let mut conversion_problems = entry.validate(&Validation {
+        vocabulary,
+        tags_required,
         ids: None,
         ignore_seal: false,
     });

@@ -8,12 +8,14 @@ use clap::Args;
 
 use crate::config::{Config, Install};
 use crate::dir::{CONFIG_FILE, DEFAULT_DIR_NAME, backlog_dir, configured_dir_from_env};
-use crate::entry::{Entry, EntryId, Validation};
+use crate::entry::EntryId;
 use crate::error::Error;
 use crate::refs::{RepairStatus, convert_flat_refs, repair_refs};
 use crate::repo::Repo;
+use crate::schema::{Entry, Validation};
 use crate::store::{entry_path, parse_entry, render_entry, write_atomic};
 use crate::version::Version;
+use crate::vocab::Vocabulary;
 
 use legacy::{LegacyConfig, OLD_CONFIG_FILE, OLD_ENTRY_EXTENSION, convert_entry, parse_config};
 
@@ -86,20 +88,29 @@ async fn plan(dir: &Utf8Path) -> Result<Plan, Error> {
     } else {
         None
     };
-    let areas: Vec<String> = match (&legacy_config, new_config_path.is_file()) {
-        (Some(legacy), _) => legacy.areas.clone(),
-        (None, true) => Config::load(dir).await?.areas,
-        (None, false) => {
-            return Err(Error::MissingConfig {
-                path: old_config_path,
-            });
-        }
-    };
+    let (vocabulary, tags_required): (Option<Vocabulary>, usize) =
+        match (&legacy_config, new_config_path.is_file()) {
+            (Some(legacy), _) => (
+                Some(Vocabulary::from_names(
+                    legacy.areas.iter().map(|area| area.to_lowercase()),
+                )),
+                1,
+            ),
+            (None, true) => {
+                let existing = Config::load(dir).await?;
+                (existing.tags, existing.tags_required)
+            }
+            (None, false) => {
+                return Err(Error::MissingConfig {
+                    path: old_config_path,
+                });
+            }
+        };
     let config = if new_config_path.is_file() {
         None
     } else {
         legacy_config.as_ref().map(|legacy| {
-            let mut config = Config::new(legacy.areas.clone(), Version::current());
+            let mut config = Config::new(vocabulary.clone(), tags_required, Version::current());
             config.install = legacy.install.as_ref().map(|i| Install {
                 git_hook: i.git_hook,
                 claude_hook: i.claude_hook,
@@ -134,7 +145,7 @@ async fn plan(dir: &Utf8Path) -> Result<Plan, Error> {
                 continue;
             }
         };
-        match convert_entry(&stem, &text, &areas) {
+        match convert_entry(&stem, &text, vocabulary.as_ref(), tags_required) {
             Ok(entry) => entries.push((stem, entry)),
             Err(found) => problems.extend(found.into_iter().map(|p| format!("{name}: {p}"))),
         }
@@ -142,7 +153,8 @@ async fn plan(dir: &Utf8Path) -> Result<Plan, Error> {
     let ids: Vec<EntryId> = entries.iter().map(|(_, e)| e.id.clone()).collect();
     for (stem, entry) in &entries {
         let options = Validation {
-            areas: Some(&areas),
+            vocabulary: vocabulary.as_ref(),
+            tags_required,
             ids: Some(&ids),
             ignore_seal: false,
         };

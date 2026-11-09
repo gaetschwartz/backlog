@@ -5,7 +5,7 @@ set quiet
 list *args:
   backlog list "$@"
 
-# search note, location paths, id and area
+# search note, location paths, id and tags
 [no-cd, positional-arguments]
 search *args:
   backlog search "$@"
@@ -29,6 +29,11 @@ edit *args:
 [no-cd, positional-arguments]
 rm *args:
   backlog rm "$@"
+
+# list the tag vocabulary
+[no-cd, positional-arguments]
+tags *args:
+  backlog tags "$@"
 
 # validate the backlog
 [no-cd, positional-arguments]

@@ -1,18 +1,20 @@
 use crate::check::{EntryContext, Level, entry_findings};
 use crate::config::Config;
-use crate::entry::{CommitSha, Entry, EntryId, Location, Validation};
+use crate::entry::{CommitSha, EntryId, Location};
 use crate::error::Error;
 use crate::lock::with_entry_lock;
 use crate::refs::{pin_ref, pinned_commits, reject_legacy_refs, tracked_version};
 use crate::repo::Repo;
 use crate::resolve::check_new_location;
+use crate::schema::Entry;
 use crate::store::{
     entry_path, find_entry, parse_entry, read_all, read_files, write_atomic, write_entry,
 };
+use crate::vocab::normalize_tags;
 
 #[derive(Default)]
 pub struct Changes {
-    pub area: Option<String>,
+    pub tags: Option<Vec<String>>,
     pub priority: Option<i64>,
     pub note: Option<String>,
     pub blocked_by: Option<Vec<String>>,
@@ -32,7 +34,7 @@ async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Entry, 
     if !current.seal_valid() {
         return Err(Error::SealMismatch { id: id.to_owned() });
     }
-    let patch_empty = changes.area.is_none()
+    let patch_empty = changes.tags.is_none()
         && changes.priority.is_none()
         && changes.note.is_none()
         && changes.blocked_by.is_none();
@@ -63,8 +65,8 @@ async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Entry, 
         });
     }
     let mut edited = current.clone();
-    if let Some(area) = &changes.area {
-        edited.area.clone_from(area);
+    if let Some(tags) = &changes.tags {
+        edited.tags = normalize_tags(tags).map_err(|problems| Error::CannotEdit { problems })?;
     }
     if let Some(priority) = changes.priority {
         edited.priority = priority;
@@ -84,11 +86,7 @@ async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Entry, 
         .into_iter()
         .map(|e| e.id)
         .collect();
-    let options = Validation {
-        areas: Some(&config.areas),
-        ids: Some(&ids),
-        ignore_seal: false,
-    };
+    let options = config.validation(Some(&ids), false);
     let sealed = edited.sealed();
     let problems = sealed.validate(&options);
     if !problems.is_empty() {
@@ -167,7 +165,7 @@ async fn adopt_locked(repo: &Repo, id: &str) -> Result<Adopted, Error> {
         .collect();
     let refs = repo.git.pin_refs().await?;
     let context = EntryContext {
-        areas: &config.areas,
+        config: &config,
         ids: &ids,
         refs: &refs,
         ignore_seal: true,

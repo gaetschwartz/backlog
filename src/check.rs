@@ -6,15 +6,14 @@ use serde::Serialize;
 use crate::conc::{GIT_CONCURRENCY, map_concurrent};
 use crate::config::Config;
 use crate::dir::{CONFIG_FILE, ENTRY_EXTENSION};
-use crate::entry::{Entry, EntryId, Validation, entry_ref, id_ref};
+use crate::entry::{EntryId, entry_ref, id_ref};
 use crate::error::{Error, MIGRATE_HINT};
 use crate::git::PinRef;
 use crate::refs::{legacy_refs, pinned_ids, pins_held_elsewhere};
 use crate::repo::Repo;
 use crate::resolve::resolve_location;
-use crate::store::{
-    FileEntry, is_entry_name, parse_entry, read_files, stem_of, stray_files, symlinked_files,
-};
+use crate::schema::{Entry, LATEST};
+use crate::store::{FileEntry, is_entry_name, read_files, stem_of, stray_files, symlinked_files};
 
 const SYMLINK_MODE: &str = "120000";
 
@@ -44,7 +43,7 @@ impl Finding {
 }
 
 pub struct EntryContext<'a> {
-    pub areas: &'a [String],
+    pub config: &'a Config,
     pub ids: &'a [EntryId],
     pub refs: &'a [PinRef],
     pub ignore_seal: bool,
@@ -56,11 +55,9 @@ pub async fn entry_findings(
     stem: &str,
     context: &EntryContext<'_>,
 ) -> Result<Vec<(Level, String)>, Error> {
-    let options = Validation {
-        areas: Some(context.areas),
-        ids: Some(context.ids),
-        ignore_seal: context.ignore_seal,
-    };
+    let options = context
+        .config
+        .validation(Some(context.ids), context.ignore_seal);
     let problems = entry.validate(&options);
     let mut findings: Vec<(Level, String)> =
         problems.iter().map(|m| (Level::Error, m.clone())).collect();
@@ -151,14 +148,11 @@ async fn staged_sources(repo: &Repo) -> Result<Sources, Error> {
         .collect();
     let mut files = Vec::new();
     for record in staged.iter().filter(|r| is_child_entry(rel, &r.path)) {
-        let outcome = match repo.git.blob(&record.sha).await {
-            Ok(text) => parse_entry(&text),
-            Err(error) => Err(error.to_string()),
-        };
-        files.push(FileEntry {
-            file: base_name(&record.path).to_owned(),
-            outcome,
-        });
+        let text = repo.git.blob(&record.sha).await.map_err(|e| e.to_string());
+        files.push(FileEntry::from_text(
+            base_name(&record.path).to_owned(),
+            text,
+        ));
     }
     let config_sha = staged
         .iter()
@@ -251,6 +245,35 @@ pub async fn check_backlog(dir: &Utf8Path, staged: bool) -> Vec<Finding> {
     }
 }
 
+fn outdated_findings(sources: &Sources) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for old in 1..LATEST {
+        let count = sources
+            .files
+            .iter()
+            .filter(|f| f.schema == Some(old))
+            .count();
+        if count > 0 {
+            findings.push(Finding::new(
+                Level::Warning,
+                "schema",
+                format!("{count} entries on schema {old}, run `backlog migrate`"),
+            ));
+        }
+    }
+    if sources.config.is_outdated() {
+        findings.push(Finding::new(
+            Level::Warning,
+            CONFIG_FILE,
+            format!(
+                "config on schema {}, run `backlog migrate`",
+                sources.config.schema
+            ),
+        ));
+    }
+    findings
+}
+
 async fn gather(repo: &Repo, sources: Sources, staged: bool) -> Result<Vec<Finding>, Error> {
     let all_refs = repo.git.pin_refs().await?;
     let refs: Vec<PinRef> = all_refs
@@ -275,6 +298,8 @@ async fn gather(repo: &Repo, sources: Sources, staged: bool) -> Result<Vec<Findi
             findings.push(Finding::new(Level::Error, &file.file, message));
         }
     }
+    let outdated = outdated_findings(&sources);
+    findings.extend(outdated);
     for stray in &sources.strays {
         findings.push(Finding::new(
             Level::Error,
@@ -295,18 +320,18 @@ async fn gather(repo: &Repo, sources: Sources, staged: bool) -> Result<Vec<Findi
         .iter()
         .filter_map(|f| f.outcome.as_ref().ok().map(|e| (f.file.clone(), e.clone())))
         .collect();
-    let areas = sources.config.areas.clone();
+    let config = sources.config.clone();
     let shared_ids = ids.clone();
     let shared_refs = refs.clone();
     let repo_owned = repo.clone();
     let results = map_concurrent(parsed, GIT_CONCURRENCY, move |(file, entry)| {
         let repo = repo_owned.clone();
-        let areas = areas.clone();
+        let config = config.clone();
         let ids = shared_ids.clone();
         let refs = shared_refs.clone();
         async move {
             let context = EntryContext {
-                areas: &areas,
+                config: &config,
                 ids: &ids,
                 refs: &refs,
                 ignore_seal: false,

@@ -397,7 +397,11 @@ impl Fixture {
         let base = Utf8PathBuf::try_from(root.path().canonicalize().unwrap()).unwrap();
         let repo = base.join("repo");
         fs::create_dir_all(repo.join("backlog")).unwrap();
-        fs::write(repo.join("backlog/.config.toml"), "areas = [\"ingest\"]\n").unwrap();
+        fs::write(
+            repo.join("backlog/.config.toml"),
+            "schema = 2\ntags = [\"ingest\"]\n",
+        )
+        .unwrap();
         let state = base.join("state");
         fs::create_dir_all(&state).unwrap();
         Self {
@@ -804,7 +808,7 @@ fn the_fingerprint_changes_with_names_sizes_and_mtimes_only() {
     assert_ne!(empty, one);
     assert_eq!(backlog_fingerprint(&dir).unwrap(), one);
     settle();
-    fs::write(dir.join(".config.toml"), "areas = [\"x\"]\n").unwrap();
+    fs::write(dir.join(".config.toml"), "schema = 2\ntags = [\"x\"]\n").unwrap();
     assert_ne!(backlog_fingerprint(&dir).unwrap(), one);
 }
 

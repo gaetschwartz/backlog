@@ -43,7 +43,7 @@ fn bash_commands_that_must_be_allowed() {
     assert_all_allowed(&[
         "just backlog rm abc123",
         "just backlog edit abc123 --note x",
-        "just backlog create --area ui --priority 1 'rm backlog/x.toml in a note' README.md",
+        "just backlog create --tags ui --priority 1 'rm backlog/x.toml in a note' README.md",
         "rg foo backlog/",
         "cat backlog/abc123.toml",
         "cat backlog/abc123.toml > /tmp/y",
@@ -152,8 +152,8 @@ fn known_false_negatives_stay_allowed() {
 #[test]
 fn a_backlog_recipe_is_never_denied_whatever_its_arguments_say() {
     let arguments = [
-        "create --area ui --priority 1 'x; rm backlog/abc123.toml' README.md",
-        r#"create --area ui --priority 1 "run nu -c 'rm backlog/abc123.toml' > backlog/abc123.toml" README.md"#,
+        "create --tags ui --priority 1 'x; rm backlog/abc123.toml' README.md",
+        r#"create --tags ui --priority 1 "run nu -c 'rm backlog/abc123.toml' > backlog/abc123.toml" README.md"#,
         "edit abc123 --note 'sed -i s/a/b/ backlog/abc123.toml'",
         "rm abc123 def456",
         "check --staged",

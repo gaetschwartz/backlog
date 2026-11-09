@@ -7,7 +7,7 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
 ## Decisions
 
 - **Format: TOML, not NUON.** `backlog/<id>.toml` per entry, `backlog/.config.toml` for the config. TOML is parsed and
-  written by `toml` through serde into typed structs (`Entry`, `Config`); there is no dynamic value layer, so most of the
+  written by `toml` through serde into typed structs (`schema::Entry`, `Config`); there is no dynamic value layer, so most of the
   old per-field validation became the type system plus one `Entry::validate`. NUON was dropped from the normal path
   because it needed the Nushell crate stack (nu-protocol, nu-parser, nu-engine: a large share of the build time and of the
   binary) to read a 10-field record. The NUON reader survives only in `src/migrate.rs` behind the default-on cargo
@@ -15,10 +15,17 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
 - **Raw output is JSON** (`-r`): `list -r`, `search -r`, `show -r`, `check -r` print JSON on stdout. It is the format every
   tool can read (`jq`, `nu from json`, scripts).
 - **Seal**: lowercase hex SHA-256 of the compact JSON of the entry without `seal`, fields in a fixed order
-  (`schema, id, added, added_at_commit, area, priority, locations, note, blocked_by`), `added` as RFC 3339 UTC. It
+  (`schema, id, added, added_at_commit, tags, priority, locations, note, blocked_by, status, resolved,
+  resolved_at_commit, resolution`; the last three are skipped while the entry is open), `added` as RFC 3339 UTC. Each
+  schema keeps its own formula (schema 1 sealed `area` where schema 2 seals `tags`, and had no status fields). It
   covers values, not file formatting, so reformatting or reordering keys keeps it valid and any value change breaks it.
 - **Time** is `jiff::Timestamp` (UTC, whole seconds when written); display converts to the system zone.
-- **Schema**: one schema, `schema = 1`. `locations` may be empty only for entries migrated from the legacy schema 1 (the
+- **Schema chain**: `src/schema/` holds one frozen module per schema (`v1`: `EntryV1`, `deny_unknown_fields`, its own seal
+  and `upgrade`) and the latest (`v2`: `Entry`, the type the rest of the code uses). Reading peeks `schema`, parses the
+  frozen struct, verifies the seal with that schema's formula, and folds the upgrades; when the stored seal does not
+  verify, the upgraded entry keeps the stale seal so validation still reports it. Reads never write; every mutation
+  rewrites only its own file on the latest schema. `check` warns about outdated schemas, never errors. `.config.toml`
+  has its own `schema` (missing = 1); `areas` is read as closed `tags` plus `tags_required = 1`. `locations` may be empty only for entries migrated from the legacy schema 1 (the
   show output flags them); `create` and an edit that passes locations require at least one.
 - **Pin refs** keep the old naming: `refs/backlog/<id>/<added_at_commit>` points at the commit and keeps it alive.
 - **Locks**: `<git common dir>/backlog/locks/<id>.lock` (atomic `mkdir`, pid file, stale detection).
@@ -31,7 +38,7 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
 ## Module layout
 
 `dir` (paths, env), `config` (typed `.config.toml`), `version`, `error` (oopsie enums; display is a short label, the
-reporter prints the cause chain and `help` lines), `entry` (types, validation, seal), `store` (read/write entries,
+reporter prints the cause chain and `help` lines), `entry` (ids, commits, locations), `schema` (`v1` frozen, `v2` latest: entry type, validation, seal, read-verify-upgrade), `vocab` (tag vocabulary, normalisation), `tags` (the `tags` command), `store` (read/write entries,
 atomic writes), `git` (tokio subprocess wrapper), `repo` (git root + backlog dir relative path), `lock`, `conc`
 (bounded concurrency), `refs` (pin ref maintenance: gc, repair, unpin), `resolve` (location resolution at a commit),
 `check`, `ops` (create, rm), `edit` (edit, adopt), `query` (filters, sort, time parsing, list rendering), `show`,
@@ -75,7 +82,7 @@ default-on cargo feature `legacy-migrate` (it is the only user of the `nuon` and
    its old rules and its old seal (the canonical JSON of the old fields, `added` rendered with the entry's own offset),
    converts it to the new typed `Entry`, validates that, and refuses everything (nothing written) when any entry fails.
    Entries that already have a differing `<id>.toml` also refuse.
-2. Writes `.config.toml` (areas, `min_version` = this binary, the recorded old `[install]` flags) and the `.toml`
+2. Writes `.config.toml` (tags, `min_version` = this binary, the recorded old `[install]` flags) and the `.toml`
    entries, then deletes the `.nuon` files.
 3. Converts legacy flat pin refs (`refs/backlog/<id>`) and recreates missing `refs/backlog/<id>/<commit>` refs.
 4. Rewires the repository through the `init` library functions: git hook (old marker replaced, chained hook renamed),

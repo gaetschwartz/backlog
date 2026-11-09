@@ -3,8 +3,9 @@ use std::cmp::Ordering;
 use jiff::{SignedDuration, Timestamp, civil, tz::TimeZone};
 use regex::Regex;
 
-use crate::entry::{Entry, PRIORITY_MAX, PRIORITY_MIN};
+use crate::entry::{PRIORITY_MAX, PRIORITY_MIN};
 use crate::error::Error;
+use crate::schema::Entry;
 
 const NOTE_WIDTH: usize = 100;
 const NO_LOCATION: &str = "(no location)";
@@ -14,18 +15,16 @@ const ELLIPSIS: &str = "\u{2026}";
 pub enum SortField {
     Priority,
     Added,
-    Area,
     Id,
 }
 
 impl SortField {
-    pub const ALL: [Self; 4] = [Self::Priority, Self::Added, Self::Area, Self::Id];
+    pub const ALL: [Self; 3] = [Self::Priority, Self::Added, Self::Id];
 
     pub const fn name(self) -> &'static str {
         match self {
             Self::Priority => "priority",
             Self::Added => "added",
-            Self::Area => "area",
             Self::Id => "id",
         }
     }
@@ -272,7 +271,7 @@ pub struct Query {
     pub limit: Option<usize>,
     pub sort: Vec<SortSpec>,
     pub priority: Option<Vec<i64>>,
-    pub area: Option<Vec<String>>,
+    pub tags: Option<Vec<String>>,
     pub commit: Option<String>,
     pub since: Option<Timestamp>,
     pub until: Option<Timestamp>,
@@ -286,9 +285,9 @@ impl Query {
             .as_ref()
             .is_none_or(|set| set.contains(&entry.priority))
             && self
-                .area
+                .tags
                 .as_ref()
-                .is_none_or(|set| set.contains(&entry.area))
+                .is_none_or(|set| entry.tags.iter().any(|tag| set.contains(tag)))
             && self
                 .commit
                 .as_ref()
@@ -302,7 +301,7 @@ impl Query {
             && self.search.as_ref().is_none_or(|needle| {
                 needle.matches(&entry.note)
                     || needle.matches(entry.id.as_str())
-                    || needle.matches(&entry.area)
+                    || entry.tags.iter().any(|tag| needle.matches(tag))
                     || entry.locations.iter().any(|l| needle.matches(&l.path))
             })
     }
@@ -329,7 +328,6 @@ fn compare(specs: &[SortSpec], a: &Entry, b: &Entry) -> Ordering {
         let ordering = match spec.field {
             SortField::Priority => directed(a.priority.cmp(&b.priority), spec.descending),
             SortField::Added => directed(a.added.cmp(&b.added), spec.descending),
-            SortField::Area => directed(a.area.cmp(&b.area), spec.descending),
             SortField::Id => directed(a.id.cmp(&b.id), spec.descending),
         };
         if ordering != Ordering::Equal {
@@ -363,6 +361,14 @@ pub fn priority_label(priority: i64) -> String {
     format!("P{priority}")
 }
 
+pub fn tags_label(tags: &[String]) -> String {
+    if tags.is_empty() {
+        "-".to_owned()
+    } else {
+        tags.join(",")
+    }
+}
+
 pub fn render_list(entries: &[Entry]) -> String {
     let mut blocks = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -376,7 +382,7 @@ pub fn render_list(entries: &[Entry]) -> String {
             "{}  {}  {}  {}  {}\n    {}",
             entry.id,
             priority_label(entry.priority),
-            entry.area,
+            tags_label(&entry.tags),
             date,
             place,
             one_line(&entry.note)

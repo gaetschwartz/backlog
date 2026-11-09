@@ -55,7 +55,7 @@ fn repo() -> TempDir {
     std::fs::create_dir_all(dir.path().join("backlog")).expect("mkdir");
     std::fs::write(
         dir.path().join("backlog/.config.toml"),
-        "areas = [\"ingest\", \"ui\"]\n",
+        "schema = 2\ntags_required = 1\ntags = [\"ingest\", \"ui\"]\n",
     )
     .expect("write");
     git(dir.path(), &["add", "-A"]);
@@ -70,7 +70,7 @@ fn create_list_show_edit_rm_round_trip() {
         dir.path(),
         &[
             "create",
-            "--area",
+            "--tags",
             "ingest",
             "--priority",
             "2",
@@ -103,7 +103,7 @@ fn a_hand_edit_fails_check_until_adopted() {
         dir.path(),
         &[
             "create",
-            "--area",
+            "--tags",
             "ui",
             "--priority",
             "3",
@@ -134,7 +134,7 @@ fn missing_pin_refs_are_a_warning_and_repair_refs_restores_them() {
         dir.path(),
         &[
             "create",
-            "--area",
+            "--tags",
             "ingest",
             "--priority",
             "2",
@@ -166,7 +166,7 @@ fn search_filters_and_limits() {
         dir.path(),
         &[
             "create",
-            "--area",
+            "--tags",
             "ingest",
             "--priority",
             "2",
@@ -178,7 +178,7 @@ fn search_filters_and_limits() {
         dir.path(),
         &[
             "create",
-            "--area",
+            "--tags",
             "ui",
             "--priority",
             "4",
@@ -207,7 +207,7 @@ fn a_failed_create_writes_nothing() {
         dir.path(),
         &[
             "create",
-            "--area",
+            "--tags",
             "ingest",
             "--priority",
             "2",
