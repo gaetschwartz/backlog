@@ -13,7 +13,6 @@ pub mod guard;
 pub mod hook;
 pub mod init;
 pub mod lock;
-#[cfg(feature = "legacy-migrate")]
 pub mod migrate;
 pub mod net;
 pub mod ops;

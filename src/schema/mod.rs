@@ -29,9 +29,13 @@ pub(crate) fn describe_parse_error(text: &str, error: &toml::de::Error) -> Strin
     }
 }
 
-pub fn parse(text: &str) -> Result<Parsed, String> {
+pub fn peek_schema(text: &str) -> Result<u32, String> {
     let peek: Peek = toml::from_str(text).map_err(|e| describe_parse_error(text, &e))?;
-    let schema = peek.schema.ok_or_else(|| "schema: missing".to_owned())?;
+    peek.schema.ok_or_else(|| "schema: missing".to_owned())
+}
+
+pub fn parse(text: &str) -> Result<Parsed, String> {
+    let schema = peek_schema(text)?;
     let fail = |e: toml::de::Error| describe_parse_error(text, &e);
     let entry = match schema {
         1 => {

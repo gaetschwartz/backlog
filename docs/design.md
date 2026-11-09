@@ -10,7 +10,7 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
   written by `toml` through serde into typed structs (`schema::Entry`, `Config`); there is no dynamic value layer, so most of the
   old per-field validation became the type system plus one `Entry::validate`. NUON was dropped from the normal path
   because it needed the Nushell crate stack (nu-protocol, nu-parser, nu-engine: a large share of the build time and of the
-  binary) to read a 10-field record. The NUON reader survives only in `src/migrate.rs` behind the default-on cargo
+  binary) to read a 10-field record. The NUON reader survives only in `src/migrate/legacy.rs` behind the default-on cargo
   feature `legacy-migrate`.
 - **Raw output is JSON** (`-r`): `list -r`, `search -r`, `show -r`, `check -r` print JSON on stdout. It is the format every
   tool can read (`jq`, `nu from json`, scripts).
@@ -27,6 +27,15 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
   rewrites only its own file on the latest schema. `check` warns about outdated schemas, never errors. `.config.toml`
   has its own `schema` (missing = 1); `areas` is read as closed `tags` plus `tags_required = 1`. `locations` may be empty only for entries migrated from the legacy schema 1 (the
   show output flags them); `create` and an edit that passes locations require at least one.
+- **Migrate**: `backlog migrate [--dry-run] [-r]` always exists; only the NUON step in front of it is behind
+  `legacy-migrate`. It plans first (config change, entries to upgrade / already current / skipped) and applies per file under
+  the entry lock with an atomic write, re-reading and re-classifying inside the lock. Entries are classified with the
+  read-verify-upgrade path: a v1 entry is upgraded only when its v1 seal verifies; otherwise it is skipped untouched with
+  the reason and the exit status is non-zero (the user decides with `--adopt`). A schema newer than the binary aborts before
+  any write. The config chain (`src/migrate/config_chain.rs`) mirrors the entry chain: one frozen step per schema,
+  applied to a `toml_edit` document so comments and `[install]` survive; a future schema adds one step. `min_version` is
+  raised only when something is upgraded. Reads and `check` never run it; pin refs are keyed on id and commit and are not
+  touched. It is idempotent, and `--dry-run` takes no locks and writes nothing.
 - **Pin refs** keep the old naming: `refs/backlog/<id>/<added_at_commit>` points at the commit and keeps it alive.
 - **Locks**: `<git common dir>/backlog/locks/<id>.lock` (atomic `mkdir`, pid file, stale detection).
 - **Env**: `BACKLOG_PATH` selects the backlog directory; otherwise `backlog/` is searched upward from the cwd for the
@@ -43,7 +52,7 @@ atomic writes), `git` (tokio subprocess wrapper), `repo` (git root + backlog dir
 (bounded concurrency), `refs` (pin ref maintenance: gc, repair, unpin), `resolve` (location resolution at a commit),
 `check`, `ops` (create, rm), `edit` (edit, adopt), `query` (filters, sort, time parsing, list rendering), `show`,
 `guard` + `hook` + `fingerprint` (Claude Code hooks), `init` (repository setup), `selfcmd` (`self install|update`),
-`migrate` (legacy NUON repositories), `cli` (clap), `report` (error rendering), `main`.
+`migrate` (`backlog migrate`: config chain, entry upgrade; `legacy` and `nuon` behind `legacy-migrate` for NUON repositories), `cli` (clap), `report` (error rendering), `main`.
 
 ## Subtle behaviours kept from the Nushell tool
 

@@ -1,0 +1,310 @@
+use std::path::Path;
+use std::process::{Command, Output};
+
+use backlog::entry::{CommitSha, EntryId, Location};
+use backlog::schema::v1::EntryV1;
+use tempfile::TempDir;
+
+const BIN: &str = env!("CARGO_BIN_EXE_backlog");
+const CONFIG_V1: &str = "# project backlog\nareas = [\"Ingest\", \"ui\"] # the areas\n\n[install]\ngit_hook = true\nskill = true\n";
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@e.x")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@e.x")
+        .output()
+        .expect("git runs");
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn run(dir: &Path, args: &[&str]) -> Output {
+    Command::new(BIN)
+        .current_dir(dir)
+        .args(args)
+        .env_remove("BACKLOG_PATH")
+        .output()
+        .expect("backlog runs")
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn ok(dir: &Path, args: &[&str]) -> String {
+    let out = run(dir, args);
+    assert!(
+        out.status.success(),
+        "backlog {args:?}: {}{}",
+        stdout(&out),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    stdout(&out)
+}
+
+struct Fixture {
+    dir: TempDir,
+    head: String,
+}
+
+fn fixture(config: &str) -> Fixture {
+    let dir = TempDir::new().expect("tempdir");
+    git(dir.path(), &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+    std::fs::write(dir.path().join("src/a.rs"), "one\ntwo\nthree\n").expect("write");
+    std::fs::create_dir_all(dir.path().join("backlog")).expect("mkdir");
+    std::fs::write(dir.path().join("backlog/.config.toml"), config).expect("write");
+    git(dir.path(), &["add", "-A"]);
+    git(dir.path(), &["commit", "-q", "-m", "init"]);
+    let head = git(dir.path(), &["rev-parse", "HEAD"]);
+    Fixture { dir, head }
+}
+
+impl Fixture {
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn file(&self, id: &str) -> std::path::PathBuf {
+        self.path().join(format!("backlog/{id}.toml"))
+    }
+
+    fn text(&self, id: &str) -> String {
+        std::fs::read_to_string(self.file(id)).expect("read")
+    }
+
+    fn config(&self) -> String {
+        std::fs::read_to_string(self.path().join("backlog/.config.toml")).expect("read")
+    }
+
+    fn snapshot(&self) -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(self.path().join("backlog"))
+            .expect("read dir")
+            .map(|e| {
+                let e = e.expect("entry");
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    std::fs::read(e.path()).expect("read"),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    fn refs(&self) -> String {
+        git(self.path(), &["for-each-ref", "refs/backlog"])
+    }
+
+    fn v1(&self, id: &str, area: &str, note: &str) -> String {
+        let entry = EntryV1 {
+            schema: 1,
+            id: EntryId::new(id),
+            added: "2026-10-08T08:00:00Z".parse().expect("timestamp"),
+            added_at_commit: CommitSha::new(&self.head),
+            area: area.to_owned(),
+            priority: 2,
+            note: note.to_owned(),
+            blocked_by: Vec::new(),
+            seal: String::new(),
+            locations: vec![Location::parse("src/a.rs:1-2")],
+        };
+        let seal = entry.compute_seal();
+        let text = format!(
+            "schema = 1\nid = \"{id}\"\nadded = \"2026-10-08T08:00:00Z\"\nadded_at_commit = \"{}\"\narea = \"{area}\"\npriority = 2\nnote = \"{note}\"\nblocked_by = []\nseal = \"{seal}\"\n\n[[locations]]\npath = \"src/a.rs\"\nstart = 1\nend = 2\n",
+            self.head
+        );
+        std::fs::write(self.file(id), &text).expect("write");
+        git(
+            self.path(),
+            &[
+                "update-ref",
+                &format!("refs/backlog/{id}/{}", self.head),
+                &self.head,
+            ],
+        );
+        text
+    }
+}
+
+fn json(dir: &Path, args: &[&str]) -> serde_json::Value {
+    serde_json::from_str(&ok(dir, args)).expect("json")
+}
+
+fn lock_leftovers(f: &Fixture) -> Vec<String> {
+    let locks = f.path().join(".git/backlog-nu/locks");
+    std::fs::read_dir(locks)
+        .map(|read| {
+            read.filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn v1_repo() -> Fixture {
+    let f = fixture(CONFIG_V1);
+    f.v1("aaaaaa", "ingest", "first");
+    f.v1("bbbbbb", "ui", "second");
+    f.v1("cccccc", "ingest", "third");
+    f
+}
+
+#[test]
+fn a_v1_repo_migrates_to_a_clean_latest_repo() {
+    let f = v1_repo();
+    let refs_before = f.refs();
+    let out = ok(f.path(), &["migrate"]);
+    assert!(out.contains("entries: 3 to upgrade, 0 already current, 0 skipped"));
+    for id in ["aaaaaa", "bbbbbb", "cccccc"] {
+        assert!(f.text(id).starts_with("schema = 2\n"), "{id}");
+        assert!(!f.text(id).contains("area"));
+    }
+    let version = backlog::version::CURRENT;
+    assert_eq!(
+        f.config(),
+        format!(
+            "schema = 2\n# project backlog\ntags = [\"ingest\", \"ui\"] # the areas\ntags_required = 1\nmin_version = \"{version}\"\n\n[install]\ngit_hook = true\nskill = true\n"
+        )
+    );
+    assert_eq!(ok(f.path(), &["check"]), "0 errors, 0 warnings\n");
+    assert_eq!(f.refs(), refs_before);
+    let listed = json(f.path(), &["list", "-r"]);
+    assert_eq!(listed.as_array().map(Vec::len), Some(3));
+}
+
+#[test]
+fn dry_run_prints_the_plan_and_writes_nothing() {
+    let f = v1_repo();
+    let before = f.snapshot();
+    let out = ok(f.path(), &["migrate", "--dry-run"]);
+    assert!(out.contains("config: schema 1 -> 2"));
+    assert!(out.contains("entries: 3 to upgrade, 0 already current, 0 skipped"));
+    assert!(out.contains("dry run: nothing was written"));
+    assert_eq!(f.snapshot(), before);
+    assert_eq!(lock_leftovers(&f), Vec::<String>::new());
+    assert!(!f.path().join(".git/backlog-nu").exists());
+}
+
+#[test]
+fn a_second_run_changes_nothing_and_says_so() {
+    let f = v1_repo();
+    ok(f.path(), &["migrate"]);
+    let after_first = f.snapshot();
+    let out = ok(f.path(), &["migrate"]);
+    assert!(out.contains("config: already on schema 2"));
+    assert!(out.contains("entries: 0 to upgrade, 3 already current, 0 skipped"));
+    assert!(out.contains("nothing to migrate"));
+    assert_eq!(f.snapshot(), after_first);
+}
+
+#[test]
+fn a_mixed_schema_directory_upgrades_only_the_old_entries() {
+    let f = fixture("schema = 2\ntags_required = 1\ntags = [\"ingest\", \"ui\"]\n");
+    f.v1("aaaaaa", "ingest", "old");
+    f.v1("bbbbbb", "ui", "old too");
+    ok(f.path(), &["edit", "bbbbbb", "--priority", "1"]);
+    let current = f.text("bbbbbb");
+    let out = ok(f.path(), &["migrate"]);
+    assert!(out.contains("entries: 1 to upgrade, 1 already current, 0 skipped"));
+    assert_eq!(f.text("bbbbbb"), current);
+    assert!(f.text("aaaaaa").starts_with("schema = 2\n"));
+    assert_eq!(ok(f.path(), &["check"]), "0 errors, 0 warnings\n");
+}
+
+#[test]
+fn a_tampered_entry_is_skipped_untouched_and_fails_the_run() {
+    let f = v1_repo();
+    let tampered = f.text("bbbbbb").replace("second", "edited by hand");
+    std::fs::write(f.file("bbbbbb"), &tampered).expect("write");
+    let out = run(f.path(), &["migrate"]);
+    assert_eq!(out.status.code(), Some(1));
+    let shown = stdout(&out);
+    assert!(shown.contains("entries: 2 to upgrade, 0 already current, 1 skipped"));
+    assert!(shown.contains("skipped bbbbbb.toml: seal:"));
+    assert_eq!(f.text("bbbbbb"), tampered);
+    assert!(f.text("aaaaaa").starts_with("schema = 2\n"));
+    assert!(f.text("cccccc").starts_with("schema = 2\n"));
+    ok(f.path(), &["edit", "bbbbbb", "--adopt"]);
+    assert_eq!(ok(f.path(), &["check"]), "0 errors, 0 warnings\n");
+}
+
+#[test]
+fn an_unparseable_entry_is_skipped_and_fails_the_run() {
+    let f = v1_repo();
+    std::fs::write(f.file("bbbbbb"), "this is not toml = = =\n").expect("write");
+    let out = run(f.path(), &["migrate"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stdout(&out).contains("skipped bbbbbb.toml:"));
+    assert_eq!(f.text("bbbbbb"), "this is not toml = = =\n");
+    assert!(f.text("aaaaaa").starts_with("schema = 2\n"));
+}
+
+#[test]
+fn a_schema_newer_than_the_binary_is_refused_before_anything_is_written() {
+    let f = v1_repo();
+    let text = f.text("bbbbbb").replace("schema = 1", "schema = 9");
+    std::fs::write(f.file("bbbbbb"), text).expect("write");
+    let before = f.snapshot();
+    let out = run(f.path(), &["migrate"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("backlog self update"));
+    assert_eq!(f.snapshot(), before);
+}
+
+#[test]
+fn raw_output_reports_the_plan_as_json() {
+    let f = v1_repo();
+    let report = json(f.path(), &["migrate", "--dry-run", "-r"]);
+    assert_eq!(report["dry_run"], true);
+    assert_eq!(report["config"]["from"], 1);
+    assert_eq!(
+        report["entries"]["upgraded"].as_array().map(Vec::len),
+        Some(3)
+    );
+    let applied = json(f.path(), &["migrate", "-r"]);
+    assert_eq!(applied["dry_run"], false);
+    assert_eq!(applied["entries"]["skipped"], serde_json::json!([]));
+}
+
+#[cfg(feature = "legacy-migrate")]
+#[test]
+fn a_nuon_repository_reaches_the_latest_schema_in_one_run() {
+    let dir = TempDir::new().expect("tempdir");
+    git(dir.path(), &["init", "-q", "-b", "main"]);
+    let target = dir.path().join("backlog");
+    std::fs::create_dir_all(&target).expect("mkdir");
+    let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/legacy");
+    for entry in std::fs::read_dir(fixtures).expect("fixtures") {
+        let entry = entry.expect("entry");
+        std::fs::copy(entry.path(), target.join(entry.file_name())).expect("copy");
+    }
+    std::fs::write(dir.path().join("README.md"), "x\n").expect("write");
+    git(dir.path(), &["add", "-A"]);
+    git(dir.path(), &["commit", "-q", "-m", "init"]);
+    let out = run(dir.path(), &["migrate"]);
+    assert!(
+        out.status.success(),
+        "{}{}",
+        stdout(&out),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let config = std::fs::read_to_string(target.join(".config.toml")).expect("config");
+    assert!(config.contains("schema = 2"));
+    for stem in ["a1b2c3", "d4e5f6", "legacy-1"] {
+        let text = std::fs::read_to_string(target.join(format!("{stem}.toml"))).expect("entry");
+        assert!(text.starts_with("schema = 2\n"), "{stem}");
+        assert!(!target.join(format!("{stem}.nuon")).exists());
+    }
+    let checked = stdout(&run(dir.path(), &["check"]));
+    assert!(checked.ends_with("0 errors, 5 warnings\n"), "{checked}");
+    assert!(!checked.contains("run `backlog migrate`"));
+    let again = ok(dir.path(), &["migrate"]);
+    assert!(again.contains("nothing to migrate"));
+}

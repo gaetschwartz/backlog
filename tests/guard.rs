@@ -42,6 +42,8 @@ fn assert_all_denied(commands: &[&str]) {
 fn bash_commands_that_must_be_allowed() {
     assert_all_allowed(&[
         "just backlog rm abc123",
+        "just backlog migrate --dry-run",
+        "backlog migrate",
         "just backlog edit abc123 --note x",
         "just backlog create --tags ui --priority 1 'rm backlog/x.toml in a note' README.md",
         "rg foo backlog/",

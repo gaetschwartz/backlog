@@ -54,7 +54,8 @@ backlog gc-refs [--dry]
   `-r` prints JSON for filtering: `backlog list -r | jq '.[] | select(.priority == 1)'`.
 - `backlog tags` lists the allowed tags (a closed set, or free names of lowercase letters, digits, `_` and `-`) and how many an entry needs; `create` fails when `--tags` is missing or outside the set. `--priority` is an integer from 1 (highest) to 5.
 - `backlog self update`, `backlog init` and `backlog migrate` change the installation or the repository setup; run them
-  only when the user asks.
+  only when the user asks. `migrate` is the only tool that re-seals entries on a schema upgrade: never recompute or
+  hand-edit a seal, and never "fix" an old schema yourself.
 
 ## What you may add
 
@@ -95,7 +96,7 @@ it never blocks a command, and the command line keeps working.
 | `the entry file ... is missing but this branch tracks it` | The file was deleted by hand while its pin refs still exist. `git restore <file>`. |
 | `this checkout deletes entry ... pin refs are kept` or `the staged change deletes entry ...` (warning) | A `backlog rm` removed an entry that another branch or worktree still pins. Nothing is wrong: commit the deletion. `backlog gc-refs` drops the refs later. |
 | `no pin ref ...` (warning) | A fresh clone or CI has no pin refs. `backlog repair-refs` recreates them for this checkout. |
-| `N entries on schema 1, run backlog migrate` (warning) | Some entries are on an older schema. Reading works; changing an entry upgrades just that file. Tell the user; `migrate` is theirs to run. |
+| `N entries on schema 1, run backlog migrate` (warning) | Some entries are on an older schema. Reading works; changing an entry upgrades just that file. Tell the user; `backlog migrate` (`--dry-run` previews it) is theirs to run, and entries it skips because their seal does not verify are theirs to review. |
 | `legacy pin ref` | The repository still has refs from the Nushell tool. Tell the user to run `backlog migrate` once. |
 | `not an entry file` or `symlink` | A stray or linked file sits in the backlog directory. Name it to the user instead of deleting it; the user decides. |
 | `location: ...` | A cited path or range no longer resolves at the pinned commit. Fix it with `backlog edit <id> <location>...`, or `rm` the entry if it is obsolete. |

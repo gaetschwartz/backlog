@@ -34,7 +34,7 @@ backlog repair-refs [--dry]
 backlog init [flags]
 backlog self install [--dir DIR] [--force]
 backlog self update [--check] [--version X.Y.Z]
-backlog migrate [--dry-run] [--remove-vendored]
+backlog migrate [--dry-run] [-r] [--remove-vendored]
 ```
 
 A note or query that starts with a dash goes after a double dash: `backlog create --tags ui --priority 2 -- "- note" README.md`.
@@ -424,6 +424,33 @@ Optional. `backlog.Justfile` gives `just backlog list`, `just backlog create ...
 Pin refs are absent in a fresh clone, so `check` reports warnings there; with the full history it still verifies every
 location at the recorded commit.
 
+## Upgrading the schema (`backlog migrate`)
+
+Entries and the config carry a `schema`. A newer binary reads older schemas in memory and never rewrites them on a read;
+`backlog check` only warns (`N entries on schema 1, run `backlog migrate``). `backlog migrate` brings everything to the
+latest schema in one run, and it is run by the user: agents never run it unprompted and never recompute a seal by hand.
+
+```sh
+backlog migrate --dry-run   # print the plan, write nothing
+backlog migrate
+git add -A && git commit
+```
+
+It prints a plan first (config changes, entries to upgrade, already current, skipped), then applies it:
+
+- the config is rewritten with `toml_edit`, so comments and the `[install]` table survive: `areas` becomes `tags`,
+  `tags_required = 1` is set, `schema = 2` is added, and `min_version` is raised to the running binary;
+- every entry on an older schema is rewritten, one file at a time under its lock, as the latest schema with a new seal.
+  The old seal is verified with the old schema's own formula first. An entry whose seal does not verify, a file that does
+  not parse and a symlink are skipped with the reason, left byte for byte as they were, and make the exit status non-zero;
+  the user reviews the file and decides (`backlog edit <id> --adopt`);
+- an entry on a schema newer than the binary stops the whole run before anything is written (`backlog self update`);
+- pin refs are keyed on the id and the commit, not on tags, so they are not touched (only legacy flat refs
+  `refs/backlog/<id>` are converted);
+- a second run changes nothing and says so. `-r` prints the plan and the result as JSON.
+
+`migrate` works with or without the `legacy-migrate` cargo feature; the feature only adds the NUON step described next.
+
 ## Migrating from backlog-nu
 
 A repository that vendored the Nushell tool (a `git subtree` such as `tools/backlog-nu`, NUON entries in
@@ -441,7 +468,8 @@ line to the new model: the git hook becomes the `backlog` shim (the old chained 
 `.claude/skills/backlog` symlink into the subtree becomes a directory with the embedded skill, and the
 `mod backlog` line points at `<backlog dir>/backlog.Justfile`. Entries are validated and their seals recomputed; it is
 idempotent, and it refuses to touch anything it cannot validate (the repository is left as it was). `--remove-vendored`
-also deletes the old subtree directory. Then commit.
+also deletes the old subtree directory. The converted entries are written on the latest schema, and the general schema
+upgrade above then runs in the same invocation, so a NUON repository ends on the latest schema in one run. Then commit.
 
 ### What changed from backlog-nu
 
@@ -449,7 +477,7 @@ also deletes the old subtree directory. Then commit.
   needed (the justfile module is optional).
 - Entries are `<id>.toml`, the config is `.config.toml` (comments survive), time is RFC 3339 UTC, and `-r` prints JSON
   instead of NUON. The seal is the SHA-256 of canonical JSON, as before, over the same fields.
-- One entry schema (`schema = 1`); `migrate` maps both old schemas onto it.
+- Entries carry a `schema` (now 2, with `tags`); `migrate` maps both old Nushell schemas, and any older Rust schema, onto the latest.
 - `update`, `install-hooks`, `install-skill` and `migrate-refs` are gone: `backlog self update` updates the binary,
   `backlog init` installs the hooks and the skill (and refreshes them after an update), and `backlog migrate` does the
   one-time conversion, including the legacy pin refs.

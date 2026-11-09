@@ -59,8 +59,7 @@ pub enum Command {
     /// Install or update the backlog binary itself
     #[command(name = "self")]
     SelfManage(crate::selfcmd::SelfArgs),
-    /// Convert a repository from the Nushell backlog-nu format
-    #[cfg(feature = "legacy-migrate")]
+    /// Upgrade the config and every entry to the latest schema
     Migrate(crate::migrate::MigrateArgs),
     /// Hook entry points called by git and Claude Code
     #[command(subcommand, hide = true)]
@@ -565,7 +564,6 @@ pub async fn dispatch(command: &Command) -> Result<ExitCode, Error> {
         Command::SelfManage(args) => crate::selfcmd::run(args.clone())
             .await
             .map(|()| ExitCode::SUCCESS),
-        #[cfg(feature = "legacy-migrate")]
         Command::Migrate(args) => crate::migrate::run(args).await,
         Command::Hook(HookCommand::Pre) => run_hook_pre().await,
         Command::Hook(HookCommand::Post) => run_hook_post().await,

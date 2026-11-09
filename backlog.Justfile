@@ -50,7 +50,7 @@ repair-refs *args:
 gc-refs *args:
   backlog gc-refs "$@"
 
-# convert a repository from the Nushell tool
+# upgrade the config and entries to the latest schema (and convert a Nushell repository)
 [no-cd, positional-arguments]
 migrate *args:
   backlog migrate "$@"
