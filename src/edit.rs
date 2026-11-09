@@ -1,5 +1,6 @@
 use crate::check::{EntryContext, Level, entry_findings};
 use crate::config::Config;
+use crate::deps::{cycle_problems, cycle_through};
 use crate::entry::{CommitSha, EntryId, Location};
 use crate::error::Error;
 use crate::lock::with_entry_lock;
@@ -88,14 +89,14 @@ async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Edited,
         edited.locations = locations;
         edited.added_at_commit = CommitSha::new(head.clone());
     }
-    let ids: Vec<EntryId> = read_all(&repo.dir)
-        .await
-        .into_iter()
-        .map(|e| e.id)
-        .collect();
+    let others = read_all(&repo.dir).await;
+    let ids: Vec<EntryId> = others.iter().map(|e| e.id.clone()).collect();
     let options = config.validation(Some(&ids), false);
     let sealed = edited.sealed();
     let mut problems = sealed.validate(&options);
+    if changes.blocked_by.is_some() {
+        problems.extend(cycle_check(others, &sealed));
+    }
     let mut warnings = Vec::new();
     if changes.tags.is_some() || changes.locations.is_some() {
         let scope = Scope::new(&config);
@@ -124,6 +125,14 @@ async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Edited,
         entry: sealed,
         warnings,
     })
+}
+
+fn cycle_check(mut entries: Vec<Entry>, edited: &Entry) -> Vec<String> {
+    entries.retain(|e| e.id != edited.id);
+    entries.push(edited.clone());
+    cycle_through(&entries, &edited.id)
+        .map(|cycle| cycle_problems(&cycle, &edited.id))
+        .unwrap_or_default()
 }
 
 pub struct Adopted {
@@ -174,12 +183,12 @@ async fn adopt_locked(repo: &Repo, id: &str) -> Result<Adopted, Error> {
         id: id.to_owned(),
         problems: vec![format!("cannot parse {id}.toml: {message}")],
     })?;
-    let ids: Vec<EntryId> = read_files(&repo.dir)
+    let others: Vec<Entry> = read_files(&repo.dir)
         .await
         .into_iter()
         .filter_map(|f| f.outcome.ok())
-        .map(|e| e.id)
         .collect();
+    let ids: Vec<EntryId> = others.iter().map(|e| e.id.clone()).collect();
     let refs = repo.git.pin_refs().await?;
     let scope = Scope::new(&config);
     let context = EntryContext {
@@ -198,11 +207,21 @@ async fn adopt_locked(repo: &Repo, id: &str) -> Result<Adopted, Error> {
     } else {
         identity_problems(&entry, tracked.as_ref(), &pinned)
     };
+    let cycle = if has_errors
+        || tracked
+            .as_ref()
+            .is_some_and(|t| t.blocked_by == entry.blocked_by)
+    {
+        Vec::new()
+    } else {
+        cycle_check(others, &entry)
+    };
     let errors: Vec<String> = findings
         .iter()
         .filter(|(level, _)| *level == Level::Error)
         .map(|(_, m)| m.clone())
         .chain(identity)
+        .chain(cycle)
         .collect();
     if !errors.is_empty() {
         return Err(Error::CannotAdopt {

@@ -43,7 +43,10 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
 - **Dependencies are a query over `blocked_by`**: nothing reverse is stored. `blocks:` in `show` and the `rm` dependents
   warning scan all entries; `--ready` / `--blocked` treat a resolved blocker as not blocking and a missing id as blocking;
   `check` runs a depth-first search for cycles (ids sorted, each cycle rotated to its smallest id, reported once) and
-  reports them as errors. Self-references are already rejected per entry.
+  reports them as errors. `edit --blocked-by` and `edit --adopt` also refuse a write after which the edited entry lies on a
+  cycle (shortest one, reported like `check`, with the blocker to drop); a cycle elsewhere does not block the edit. The other
+  entries are read after the edited entry's lock is taken, so a concurrent edit of another entry can still close a cycle;
+  `check` is the backstop. Self-references are already rejected per entry.
 - **Migrate**: `backlog migrate [--dry-run] [-r]` always exists; only the NUON step in front of it is behind
   `legacy-migrate`. It plans first (config change, entries to upgrade / already current / skipped) and applies per file under
   the entry lock with an atomic write, re-reading and re-classifying inside the lock. Entries are classified with the

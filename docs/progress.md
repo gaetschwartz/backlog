@@ -11,7 +11,7 @@ Done:
 - `backlog migrate [--dry-run] [-r]`: config chain and entry chain, idempotent, per-file locks, skips unverifiable entries;
   the NUON import (feature `legacy-migrate`) chains into it.
 - Resolve instead of remove: `resolve [--note]`, `reopen`, `list`/`search` `--resolved|--all`, `rm` is for mistakes.
-- Dependencies: `list --ready|--blocked`, `show` prints `blocks:`, `check` reports `blocked_by` cycles, `rm` warns about dependents.
+- Dependencies: `list --ready|--blocked`, `show` prints `blocks:`, `edit` refuses and `check` reports `blocked_by` cycles, `rm` warns about dependents.
 - Globs: `globset` matching, tag inference on `create` (`--no-infer`), `out_of_scope` policy in `create`/`edit`/`check`,
   `list`/`search --glob`, `tags --of`.
 - `backlog locate` and `show --now`: pinned locations translated to `HEAD` with `git blame --reverse`, tree-diff fallback.

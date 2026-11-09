@@ -88,7 +88,7 @@ Write one entry per problem. The note says what is wrong and what it costs. Cite
   edit its note to say "done" or delete it: resolving keeps the history and hides it from the default `list`.
 - `backlog rm <id>` only removes an entry recorded by mistake or that turns out to be wrong; say so in your report. `rm`
   warns when other entries still list it in `blocked_by`: fix those with `backlog edit <id> --blocked-by ...`.
-- Do not use `--blocked-by` to build a loop: `check` reports a dependency cycle as an error.
+- `edit --blocked-by` refuses a dependency cycle and names the blocker to drop; `check` still reports cycles from hand edits or concurrent edits as errors.
 - Rewrite an entry that is only partly fixed so it describes just what remains (`backlog edit <id> --note "..."`).
   Passing locations replaces the whole list.
 - Commit the entry changes with the work that caused them.

@@ -1,6 +1,8 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+use backlog::entry::EntryId;
+use backlog::store::{parse_entry, render_entry};
 use tempfile::TempDir;
 
 const BIN: &str = env!("CARGO_BIN_EXE_backlog");
@@ -71,6 +73,18 @@ fn create(dir: &Path, note: &str, extra: &[&str]) -> String {
     args.extend_from_slice(extra);
     args.extend_from_slice(&[note, "src/a.rs:1-2"]);
     ok(dir, &args).trim().to_owned()
+}
+
+fn force_blocked_by(dir: &Path, id: &str, blockers: &[&str]) {
+    let path = dir.join(format!("backlog/{id}.toml"));
+    let mut entry = parse_entry(&std::fs::read_to_string(&path).expect("read")).expect("parse");
+    entry.blocked_by = blockers.iter().map(|b| EntryId::new(*b)).collect();
+    let text = render_entry(&entry.sealed()).expect("render");
+    std::fs::write(&path, text).expect("write");
+}
+
+fn entry_bytes(dir: &Path, id: &str) -> Vec<u8> {
+    std::fs::read(dir.join(format!("backlog/{id}.toml"))).expect("read")
 }
 
 fn json(dir: &Path, args: &[&str]) -> serde_json::Value {
@@ -312,11 +326,11 @@ fn check_reports_each_dependency_cycle_once() {
     let c = create(dir.path(), "c", &[]);
     let d = create(dir.path(), "d", &[]);
     let e = create(dir.path(), "e", &[]);
-    ok(dir.path(), &["edit", &a, "--blocked-by", &b]);
-    ok(dir.path(), &["edit", &b, "--blocked-by", &a]);
-    ok(dir.path(), &["edit", &c, "--blocked-by", &d]);
-    ok(dir.path(), &["edit", &d, "--blocked-by", &e]);
-    ok(dir.path(), &["edit", &e, "--blocked-by", &c]);
+    force_blocked_by(dir.path(), &a, &[&b]);
+    force_blocked_by(dir.path(), &b, &[&a]);
+    force_blocked_by(dir.path(), &c, &[&d]);
+    force_blocked_by(dir.path(), &d, &[&e]);
+    force_blocked_by(dir.path(), &e, &[&c]);
     let out = run(dir.path(), &["check"]);
     assert_eq!(out.status.code(), Some(1));
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -453,4 +467,154 @@ fn rm_of_several_blockers_does_not_warn_about_each_other() {
     let out = run(dir.path(), &["rm", &a, &b]);
     assert!(out.status.success());
     assert_eq!(stderr(&out), "");
+}
+
+fn ring(ids: &[&String]) -> String {
+    let start = (0..ids.len()).min_by_key(|i| ids[*i]).expect("non-empty");
+    let mut path: Vec<&str> = (0..ids.len())
+        .map(|i| ids[(start + i) % ids.len()].as_str())
+        .collect();
+    path.push(ids[start]);
+    path.join(" -> ")
+}
+
+#[test]
+fn edit_refuses_a_two_cycle() {
+    let dir = repo();
+    let a = create(dir.path(), "a", &[]);
+    let b = create(dir.path(), "b", &["--blocked-by", &a]);
+    let before = entry_bytes(dir.path(), &a);
+    let out = run(dir.path(), &["edit", &a, "--blocked-by", &b]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr(&out);
+    assert!(
+        err.contains(&format!("blocked_by: dependency cycle {}", ring(&[&a, &b]))),
+        "{err}"
+    );
+    assert!(
+        err.contains(&format!("drop {b} from the blocked_by of {a}")),
+        "{err}"
+    );
+    assert_eq!(entry_bytes(dir.path(), &a), before);
+    assert_eq!(ok(dir.path(), &["check"]), CLEAN);
+}
+
+#[test]
+fn edit_refuses_a_three_cycle() {
+    let dir = repo();
+    let a = create(dir.path(), "a", &[]);
+    let b = create(dir.path(), "b", &["--blocked-by", &a]);
+    let c = create(dir.path(), "c", &["--blocked-by", &b]);
+    let before = entry_bytes(dir.path(), &a);
+    let out = run(dir.path(), &["edit", &a, "--blocked-by", &c]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr(&out);
+    assert!(
+        err.contains(&format!(
+            "blocked_by: dependency cycle {}",
+            ring(&[&a, &c, &b])
+        )),
+        "{err}"
+    );
+    assert!(
+        err.contains(&format!("drop {c} from the blocked_by of {a}")),
+        "{err}"
+    );
+    assert_eq!(entry_bytes(dir.path(), &a), before);
+}
+
+#[test]
+fn edit_still_refuses_self_blocking() {
+    let dir = repo();
+    let a = create(dir.path(), "a", &[]);
+    let out = run(dir.path(), &["edit", &a, "--blocked-by", &a]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("an entry cannot block itself"));
+    assert!(!stderr(&out).contains("dependency cycle"));
+}
+
+#[test]
+fn edit_accepts_a_chain_and_a_diamond() {
+    let dir = repo();
+    let a = create(dir.path(), "a", &[]);
+    let b = create(dir.path(), "b", &["--blocked-by", &a]);
+    let c = create(dir.path(), "c", &["--blocked-by", &b]);
+    let d = create(dir.path(), "d", &[]);
+    ok(
+        dir.path(),
+        &["edit", &d, "--blocked-by", &format!("{a},{c}")],
+    );
+    ok(dir.path(), &["edit", &d, "--blocked-by", &b]);
+    assert_eq!(ok(dir.path(), &["check"]), CLEAN);
+}
+
+#[test]
+fn an_unrelated_cycle_does_not_block_other_edits() {
+    let dir = repo();
+    let a = create(dir.path(), "a", &[]);
+    let b = create(dir.path(), "b", &[]);
+    force_blocked_by(dir.path(), &a, &[&b]);
+    force_blocked_by(dir.path(), &b, &[&a]);
+    let c = create(dir.path(), "c", &[]);
+    let d = create(dir.path(), "d", &[]);
+    ok(dir.path(), &["edit", &c, "--blocked-by", &d]);
+    ok(dir.path(), &["edit", &c, "--note", "still fine"]);
+    ok(
+        dir.path(),
+        &["edit", &a, "--note", "on the cycle, blockers untouched"],
+    );
+    let out = run(dir.path(), &["edit", &c, "--blocked-by", &a]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
+#[test]
+fn edit_through_resolved_and_dangling_blockers() {
+    let dir = repo();
+    let a = create(dir.path(), "a", &[]);
+    let b = create(dir.path(), "b", &["--blocked-by", &a]);
+    ok(dir.path(), &["resolve", &b, "--note", "done"]);
+    let before = entry_bytes(dir.path(), &a);
+    let out = run(dir.path(), &["edit", &a, "--blocked-by", &b]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains(&format!("dependency cycle {}", ring(&[&a, &b]))));
+    assert_eq!(entry_bytes(dir.path(), &a), before);
+
+    let out = run(dir.path(), &["edit", &a, "--blocked-by", "zzzzzz"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!stderr(&out).contains("dependency cycle"));
+}
+
+#[test]
+fn adopt_refuses_a_hand_written_cycle() {
+    let dir = repo();
+    let a = create(dir.path(), "a", &[]);
+    let b = create(dir.path(), "b", &["--blocked-by", &a]);
+    let path = dir.path().join(format!("backlog/{a}.toml"));
+    let text = std::fs::read_to_string(&path).expect("read");
+    let text = text.replace("blocked_by = []", &format!("blocked_by = [\"{b}\"]"));
+    assert!(text.contains(&b), "fixture has a blocked_by line");
+    std::fs::write(&path, &text).expect("write");
+    let out = run(dir.path(), &["edit", &a, "--adopt"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr(&out);
+    assert!(
+        err.contains(&format!("dependency cycle {}", ring(&[&a, &b]))),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).expect("read"), text);
+}
+
+#[test]
+fn create_with_existing_blockers_works() {
+    let dir = repo();
+    let a = create(dir.path(), "a", &[]);
+    let b = create(dir.path(), "b", &["--blocked-by", &a]);
+    let c = create(dir.path(), "c", &["--blocked-by", &format!("{a},{b}")]);
+    assert_eq!(
+        json(dir.path(), &["show", &c, "-r"])["blocked_by"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(ok(dir.path(), &["check"]), CLEAN);
 }

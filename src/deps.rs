@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 use crate::entry::EntryId;
 use crate::schema::Entry;
@@ -101,4 +101,71 @@ pub fn find_cycles(entries: &[Entry]) -> Vec<Vec<EntryId>> {
         }
     }
     walk.cycles.into_iter().collect()
+}
+
+/// The shortest cycle through `id`, rotated to start at its smallest id; self-references are not cycles here.
+pub fn cycle_through<'a>(entries: &'a [Entry], id: &'a EntryId) -> Option<Vec<EntryId>> {
+    let by_id: BTreeMap<&EntryId, &Entry> = entries.iter().map(|e| (&e.id, e)).collect();
+    let start = by_id.get(id)?;
+    let mut parent: BTreeMap<&EntryId, &EntryId> = BTreeMap::new();
+    let mut queue: VecDeque<&EntryId> = VecDeque::new();
+    let mut seen: HashSet<&EntryId> = HashSet::from([id]);
+    let mut closing: Option<&EntryId> = None;
+    let blockers = |entry: &'a Entry| -> BTreeSet<&'a EntryId> {
+        entry
+            .blocked_by
+            .iter()
+            .filter(|b| by_id.contains_key(b))
+            .collect()
+    };
+    for next in blockers(start) {
+        if next != id && seen.insert(next) {
+            parent.insert(next, id);
+            queue.push_back(next);
+        }
+    }
+    'search: while let Some(node) = queue.pop_front() {
+        for next in blockers(by_id[node]) {
+            if next == id {
+                closing = Some(node);
+                break 'search;
+            }
+            if seen.insert(next) {
+                parent.insert(next, node);
+                queue.push_back(next);
+            }
+        }
+    }
+    let mut cycle = vec![id.clone()];
+    let mut tail = Vec::new();
+    let mut at = closing?;
+    while at != id {
+        tail.push(at.clone());
+        at = parent[at];
+    }
+    cycle.extend(tail.into_iter().rev());
+    let smallest = cycle
+        .iter()
+        .enumerate()
+        .min_by(|a, b| a.1.cmp(b.1))
+        .map_or(0, |(i, _)| i);
+    cycle.rotate_left(smallest);
+    Some(cycle)
+}
+
+/// Problems describing a cycle through `id`, in the wording `check` uses plus the blocker to drop.
+pub fn cycle_problems(cycle: &[EntryId], id: &EntryId) -> Vec<String> {
+    let path: Vec<&str> = cycle.iter().map(EntryId::as_str).collect();
+    let mut problems = vec![format!(
+        "blocked_by: dependency cycle {} -> {}",
+        path.join(" -> "),
+        path[0]
+    )];
+    if let Some(at) = cycle.iter().position(|n| n == id) {
+        let next = &cycle[(at + 1) % cycle.len()];
+        problems.push(format!(
+            "drop {next} from the blocked_by of {id} to break it"
+        ));
+    }
+    problems
 }

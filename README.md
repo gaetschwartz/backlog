@@ -76,7 +76,7 @@ A note or query that starts with a dash goes after a double dash: `backlog creat
   mistake: it warns on stderr when other entries still list the removed id in `blocked_by` (they then show a dangling
   blocker error in `check`) and removes it anyway.
 - **Dependencies.** `blocked_by` is stored; the reverse is not. `show` prints `blocks: x, y` by scanning every entry
-  (`show -r` has a `blocks` array), and `check` reports a `blocked_by` cycle as an error naming its ids in order
+  (`show -r` has a `blocks` array), `edit --blocked-by` (and `edit --adopt`) refuses a change that closes a `blocked_by` cycle, and `check` reports any cycle as an error naming its ids in order
   (`a -> b -> a`), once per cycle.
 - **`-r` / `--raw`** prints the filtered, sorted and limited records (or the check findings) as JSON on stdout, nothing on
   stderr: `backlog list -r | jq '.[] | select(.priority == 1)'`.
