@@ -1,3 +1,4 @@
+use crate::config::Config;
 use crate::error::Error;
 use crate::lock::with_entry_lock;
 use crate::ops::whole_second_now;
@@ -25,6 +26,19 @@ async fn load_sealed(repo: &Repo, id: &str) -> Result<Entry, Error> {
     }
 }
 
+async fn refuse_invalid(repo: &Repo, entry: &Entry) -> Result<(), Error> {
+    let config = Config::load(&repo.dir).await?;
+    let problems = entry.validate(&config.validation(None, true));
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::CannotReseal {
+            id: entry.id.to_string(),
+            problems,
+        })
+    }
+}
+
 async fn resolve_locked(repo: &Repo, id: &str, note: Option<&str>) -> Result<Transition, Error> {
     let mut entry = load_sealed(repo, id).await?;
     if entry.resolution.is_some() {
@@ -36,6 +50,7 @@ async fn resolve_locked(repo: &Repo, id: &str, note: Option<&str>) -> Result<Tra
         resolved_at_commit: crate::entry::CommitSha::new(commit),
         note: note.map(str::to_owned),
     });
+    refuse_invalid(repo, &entry).await?;
     write_entry(&repo.dir, &entry).await?;
     Ok(Transition::Applied)
 }
@@ -46,6 +61,7 @@ async fn reopen_locked(repo: &Repo, id: &str) -> Result<Transition, Error> {
         return Ok(Transition::Unchanged);
     }
     entry.resolution = None;
+    refuse_invalid(repo, &entry).await?;
     write_entry(&repo.dir, &entry).await?;
     Ok(Transition::Applied)
 }

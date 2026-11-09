@@ -111,7 +111,7 @@ it never blocks a command, and the command line keeps working.
 | `the entry file ... is missing but this branch tracks it` | The file was deleted by hand while its pin refs still exist. `git restore <file>`. |
 | `this checkout deletes entry ... pin refs are kept` or `the staged change deletes entry ...` (warning) | A `backlog rm` removed an entry that another branch or worktree still pins. Nothing is wrong: commit the deletion. `backlog gc-refs` drops the refs later. |
 | `no pin ref ...` (warning) | A fresh clone or CI has no pin refs. `backlog repair-refs` recreates them for this checkout. |
-| `N entries on schema 1, run backlog migrate` (warning) | Some entries are on an older schema. Reading works; changing an entry upgrades just that file. Tell the user; `backlog migrate` (`--dry-run` previews it) is theirs to run, and entries it skips because their seal does not verify are theirs to review. |
+| `N entries on schema 1, run backlog migrate` (warning) | Some entries are on an older schema. Reading works; changing an entry upgrades just that file. Tell the user; `backlog migrate` (`--dry-run` previews it) is theirs to run, and entries it skips (the seal does not verify, or the upgrade would be an invalid entry) are theirs to review. `resolve` and `reopen` refuse an invalid entry and name the problems; fix it with `backlog edit`. |
 | `legacy pin ref` | The repository still has refs from the Nushell tool. Tell the user to run `backlog migrate` once. |
 | `not an entry file` or `symlink` | A stray or linked file sits in the backlog directory. Name it to the user instead of deleting it; the user decides. |
 | `blocked_by: dependency cycle a -> b -> a` | Entries block each other. Break the loop with `backlog edit <id> --blocked-by ...`. |

@@ -47,8 +47,10 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
 - **Migrate**: `backlog migrate [--dry-run] [-r]` always exists; only the NUON step in front of it is behind
   `legacy-migrate`. It plans first (config change, entries to upgrade / already current / skipped) and applies per file under
   the entry lock with an atomic write, re-reading and re-classifying inside the lock. Entries are classified with the
-  read-verify-upgrade path: a v1 entry is upgraded only when its v1 seal verifies; otherwise it is skipped untouched with
-  the reason and the exit status is non-zero (the user decides with `--adopt`). A schema newer than the binary aborts before
+  read-verify-upgrade path: a v1 entry is upgraded only when its v1 seal verifies and the upgraded entry passes the full
+  validation (tags charset, `tags_required`, closed vocabulary) against the config being written; otherwise it is skipped
+  untouched with the reason and the exit status is non-zero (the user decides with `edit` or `--adopt`). `resolve` and
+  `reopen` run the same validation before re-sealing and refuse with the problems. A schema newer than the binary aborts before
   any write. The config chain (`src/migrate/config_chain.rs`) mirrors the entry chain: one frozen step per schema,
   applied to a `toml_edit` document so comments and `[install]` survive; a future schema adds one step. `min_version` is
   raised only when something is upgraded. Reads and `check` never run it; pin refs are keyed on id and commit and are not

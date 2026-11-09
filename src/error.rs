@@ -62,6 +62,10 @@ pub enum Error {
     CannotEdit { problems: Vec<String> },
     #[oopsie("cannot adopt {id}: the file is left untouched")]
     CannotAdopt { id: String, problems: Vec<String> },
+    #[oopsie(
+        "cannot change {id}: it is invalid, so it would be sealed as is; fix it with `backlog edit {id}`"
+    )]
+    CannotReseal { id: String, problems: Vec<String> },
     #[oopsie("cannot parse {id}.toml")]
     EntryParse { id: String, source: toml::de::Error },
     #[oopsie("cannot write the entry")]
@@ -160,7 +164,8 @@ impl Error {
             Self::SealMismatch { .. } => vec![SEAL_GUIDANCE.to_owned()],
             Self::CannotCreate { problems }
             | Self::CannotEdit { problems }
-            | Self::CannotAdopt { problems, .. } => problems.clone(),
+            | Self::CannotAdopt { problems, .. }
+            | Self::CannotReseal { problems, .. } => problems.clone(),
             Self::Locked { lock, .. } => vec![format!(
                 "another command is changing it; retry in a moment, or delete {lock} if no such command is running"
             )],

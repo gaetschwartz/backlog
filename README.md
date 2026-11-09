@@ -71,7 +71,8 @@ A note or query that starts with a dash goes after a double dash: `backlog creat
   with `--note`, `resolution`, then re-seals and rewrites the file on the latest schema under the per-entry lock. Pin refs
   are kept. Several ids are processed in turn and each outcome is printed (`resolved <id>`, `<id> is already resolved` for a
   no-op that rewrites nothing, or an error on stderr); the exit status is non-zero if any id failed, and the others are
-  still applied. **`reopen`** clears the resolution and sets the entry back to open. **`rm`** is for entries recorded by
+  still applied. An entry that is invalid under the current config (a tag outside the vocabulary, too few tags) is refused with
+  its problems instead of being sealed as is; fix it with `backlog edit`. **`reopen`** clears the resolution and sets the entry back to open. **`rm`** is for entries recorded by
   mistake: it warns on stderr when other entries still list the removed id in `blocked_by` (they then show a dangling
   blocker error in `check`) and removes it anyway.
 - **Dependencies.** `blocked_by` is stored; the reverse is not. `show` prints `blocks: x, y` by scanning every entry
@@ -518,8 +519,10 @@ It prints a plan first (config changes, entries to upgrade, already current, ski
   `tags_required = 1` is set, `schema = 2` is added, and `min_version` is raised to the running binary;
 - every entry on an older schema is rewritten, one file at a time under its lock, as the latest schema with a new seal.
   The old seal is verified with the old schema's own formula first. An entry whose seal does not verify, a file that does
-  not parse and a symlink are skipped with the reason, left byte for byte as they were, and make the exit status non-zero;
-  the user reviews the file and decides (`backlog edit <id> --adopt`);
+  not parse, a symlink, and an entry whose upgrade would be invalid (an `area` that is not a valid tag, such as `core ui`,
+  or empty while `tags_required` asks for one, or missing from the closed vocabulary of the config being written) are
+  skipped with the reason, left byte for byte as they were, and make the exit status non-zero; the user reviews the
+  file and decides (`backlog edit <id>` to fix it, `backlog edit <id> --adopt` after a hand edit);
 - an entry on a schema newer than the binary stops the whole run before anything is written (`backlog self update`);
 - pin refs are keyed on the id and the commit, not on tags, so they are not touched (only legacy flat refs
   `refs/backlog/<id>` are converted);

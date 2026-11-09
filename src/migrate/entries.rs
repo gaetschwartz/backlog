@@ -1,6 +1,7 @@
 use camino::Utf8Path;
 use serde::Serialize;
 
+use crate::config::Config;
 use crate::error::Error;
 use crate::lock::with_entry_lock;
 use crate::repo::Repo;
@@ -32,7 +33,7 @@ pub struct Applied {
     pub skipped: Vec<Skipped>,
 }
 
-pub fn classify(stem: &str, text: &str) -> Fate {
+pub fn classify(stem: &str, text: &str, config: &Config) -> Fate {
     let found = match schema::peek_schema(text) {
         Ok(found) => found,
         Err(message) => return Fate::Skip(message),
@@ -47,10 +48,20 @@ pub fn classify(stem: &str, text: &str) -> Fate {
             parsed.entry.id.as_str()
         )),
         Ok(parsed) if parsed.schema == LATEST => Fate::Current,
-        Ok(parsed) if parsed.entry.seal_valid() => Fate::Upgrade {
-            entry: Box::new(parsed.entry),
-            from: parsed.schema,
-        },
+        Ok(parsed) if parsed.entry.seal_valid() => {
+            let problems = parsed.entry.validate(&config.validation(None, true));
+            if problems.is_empty() {
+                Fate::Upgrade {
+                    entry: Box::new(parsed.entry),
+                    from: parsed.schema,
+                }
+            } else {
+                Fate::Skip(format!(
+                    "invalid after the upgrade, so it is left untouched: {}; fix it with `backlog edit {stem}`, then migrate again",
+                    problems.join("; ")
+                ))
+            }
+        }
         Ok(parsed) => Fate::Skip(format!(
             "seal: does not match the schema {} content, so it was edited by hand or damaged and is not re-sealed",
             parsed.schema
@@ -74,7 +85,7 @@ async fn read(dir: &Utf8Path, stem: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-pub async fn plan(repo: &Repo) -> Result<EntryPlan, Error> {
+pub async fn plan(repo: &Repo, config: &Config) -> Result<EntryPlan, Error> {
     let symlinks = symlinked_files(&repo.dir);
     let mut plan = EntryPlan {
         upgrade: Vec::new(),
@@ -92,7 +103,7 @@ pub async fn plan(repo: &Repo) -> Result<EntryPlan, Error> {
         }
         match read(&repo.dir, &stem).await {
             Err(reason) => plan.skipped.push(Skipped { file, reason }),
-            Ok(text) => match classify(&stem, &text) {
+            Ok(text) => match classify(&stem, &text, config) {
                 Fate::Current => plan.current += 1,
                 Fate::Upgrade { from, .. } => plan.upgrade.push((stem, from)),
                 Fate::Skip(reason) => plan.skipped.push(Skipped { file, reason }),
@@ -103,12 +114,16 @@ pub async fn plan(repo: &Repo) -> Result<EntryPlan, Error> {
     Ok(plan)
 }
 
-async fn upgrade_locked(repo: &Repo, stem: &str) -> Result<Result<bool, String>, Error> {
+async fn upgrade_locked(
+    repo: &Repo,
+    stem: &str,
+    config: &Config,
+) -> Result<Result<bool, String>, Error> {
     let text = match read(&repo.dir, stem).await {
         Ok(text) => text,
         Err(reason) => return Ok(Err(reason)),
     };
-    match classify(stem, &text) {
+    match classify(stem, &text, config) {
         Fate::Current => Ok(Ok(false)),
         Fate::Upgrade { entry, .. } => {
             write_entry(&repo.dir, &entry).await?;
@@ -121,14 +136,14 @@ async fn upgrade_locked(repo: &Repo, stem: &str) -> Result<Result<bool, String>,
     }
 }
 
-pub async fn apply(repo: &Repo, plan: &EntryPlan) -> Result<Applied, Error> {
+pub async fn apply(repo: &Repo, plan: &EntryPlan, config: &Config) -> Result<Applied, Error> {
     let mut applied = Applied {
         upgraded: Vec::new(),
         already_current: 0,
         skipped: Vec::new(),
     };
     for (stem, _) in &plan.upgrade {
-        match with_entry_lock(repo, stem, upgrade_locked(repo, stem)).await? {
+        match with_entry_lock(repo, stem, upgrade_locked(repo, stem, config)).await? {
             Ok(true) => applied.upgraded.push(stem.clone()),
             Ok(false) => applied.already_current += 1,
             Err(reason) => applied.skipped.push(Skipped {

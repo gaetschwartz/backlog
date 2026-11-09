@@ -308,3 +308,70 @@ fn a_nuon_repository_reaches_the_latest_schema_in_one_run() {
     let again = ok(dir.path(), &["migrate"]);
     assert!(again.contains("nothing to migrate"));
 }
+
+#[test]
+fn entries_that_would_upgrade_to_invalid_tags_are_skipped_untouched() {
+    let f = fixture(CONFIG_V1);
+    f.v1("aaaaaa", "ingest", "valid");
+    let spaced = f.v1("bbbbbb", "core ui", "two words");
+    let empty = f.v1("cccccc", "", "no area");
+    let unlisted = f.v1("dddddd", "ghost", "not in the vocabulary");
+    let out = run(f.path(), &["migrate"]);
+    assert_eq!(out.status.code(), Some(1));
+    let shown = stdout(&out);
+    assert!(shown.contains("entries: 1 to upgrade, 0 already current, 3 skipped"));
+    assert!(shown.contains("skipped bbbbbb.toml: invalid after the upgrade"));
+    assert!(shown.contains("skipped cccccc.toml: invalid after the upgrade"));
+    assert!(shown.contains("skipped dddddd.toml: invalid after the upgrade"));
+    assert!(shown.contains("tags: at least 1 required, got 0"));
+    assert!(shown.contains("tags: ghost is not in the configured tags"));
+    assert_eq!(f.text("bbbbbb"), spaced);
+    assert_eq!(f.text("cccccc"), empty);
+    assert_eq!(f.text("dddddd"), unlisted);
+    assert!(f.text("aaaaaa").starts_with("schema = 2\n"));
+}
+
+#[test]
+fn resolve_and_reopen_refuse_an_entry_that_is_invalid_under_the_config() {
+    let f = fixture("schema = 2\ntags_required = 1\ntags = [\"ingest\"]\n");
+    let spaced = f.v1("aaaaaa", "core ui", "two words");
+    let out = run(f.path(), &["resolve", "aaaaaa"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(stderr.contains("backlog edit aaaaaa"), "{stderr}");
+    assert_eq!(f.text("aaaaaa"), spaced);
+}
+
+#[test]
+fn reopen_refuses_an_entry_that_the_config_no_longer_allows() {
+    let f = fixture("schema = 2\ntags = [\"ingest\", \"ui\"]\n");
+    ok(
+        f.path(),
+        &[
+            "create",
+            "--priority",
+            "2",
+            "--tags",
+            "ui",
+            "note",
+            "src/a.rs",
+        ],
+    );
+    let id = ok(f.path(), &["list", "-r"]);
+    let id = serde_json::from_str::<serde_json::Value>(&id).expect("json")[0]["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    ok(f.path(), &["resolve", &id]);
+    std::fs::write(
+        f.path().join("backlog/.config.toml"),
+        "schema = 2\ntags = [\"ingest\"]\n",
+    )
+    .expect("write");
+    let resolved = f.text(&id);
+    let out = run(f.path(), &["reopen", &id]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(stderr.contains(&format!("backlog edit {id}")), "{stderr}");
+    assert_eq!(f.text(&id), resolved);
+}

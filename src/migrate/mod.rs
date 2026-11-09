@@ -150,7 +150,18 @@ async fn migrate_dir(
     }
     let repo = Repo::open(dir).await?;
     let original = read_config(dir).await?;
-    let entry_plan = entries::plan(&repo).await?;
+    let preview =
+        config_chain::upgrade(&original, false, Version::current()).map_err(|message| {
+            Error::ConfigInvalid {
+                label: CONFIG_FILE.to_owned(),
+                problems: vec![message],
+            }
+        })?;
+    let target = Config::parse(
+        preview.as_ref().map_or(original.as_str(), |p| &p.text),
+        CONFIG_FILE,
+    )?;
+    let entry_plan = entries::plan(&repo, &target).await?;
     let config = config_chain::upgrade(
         &original,
         !entry_plan.upgrade.is_empty(),
@@ -185,7 +196,7 @@ async fn migrate_dir(
             write_atomic(&dir.join(CONFIG_FILE), &plan.text).await?;
             wrote = true;
         }
-        let applied = entries::apply(&repo, &entry_plan).await?;
+        let applied = entries::apply(&repo, &entry_plan, &target).await?;
         wrote |= !applied.upgraded.is_empty();
         report.entries.current += applied.already_current;
         report.entries.upgraded = applied.upgraded;
