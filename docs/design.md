@@ -58,6 +58,14 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
   applied to a `toml_edit` document so comments and `[install]` survive; a future schema adds one step. `min_version` is
   raised only when something is upgraded. Reads and `check` never run it; pin refs are keyed on id and commit and are not
   touched. It is idempotent, and `--dry-run` takes no locks and writes nothing.
+  `migrate` also refreshes the files `init` manages (skill, Justfile module, git hook), for the features recorded `true` in
+  `[install]`, from the same planners `init` uses (`src/init/refresh.rs` wraps `skill::plan`, `justfile::plan` and
+  `git_hook::plan`; there is no second copy of the managed text). A file counts as managed when `init` would overwrite it
+  (the skill carries its marker, the hook its marker, the module is always `init`'s); anything else is reported
+  `left_untouched` and never forced, without a non-zero exit. Data first, then files, written with `init`'s atomic writer;
+  `--no-files` skips them. `claude_hook` is left to `init`: it merges into a user-owned JSON file with no managed marker.
+  `check` shares the planners and warns (never errors) when a managed file would be updated, and stays silent when the
+  feature is off, the file is absent or it is foreign.
 - **Pin refs** keep the old naming: `refs/backlog/<id>/<added_at_commit>` points at the commit and keeps it alive.
 - **Locks**: `<git common dir>/backlog/locks/<id>.lock` (atomic `mkdir`, pid file, stale detection).
 - **Env**: `BACKLOG_PATH` selects the backlog directory; otherwise `backlog/` is searched upward from the cwd for the

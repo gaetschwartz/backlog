@@ -68,7 +68,8 @@ backlog gc-refs [--dry]
 - `backlog tags` lists the allowed tags (a closed set, or free names of lowercase letters, digits, `_` and `-`) and how many an entry needs; `create` adds the tags whose globs match any location to the `--tags` you pass (`--no-infer` disables that) and fails when too few remain or a name is outside the set. A tag with globs expects at least one location inside them (`out_of_scope`: `allow`, `warn`, or `deny`, which refuses); `check` only warns about it. `list` and `search` take `--glob 'dir/**,*.rs'` to filter by location path. `--priority` is an integer from 1 (highest) to 5.
 - `backlog self update`, `backlog init` and `backlog migrate` change the installation or the repository setup; run them
   only when the user asks. `migrate` is the only tool that re-seals entries on a schema upgrade: never recompute or
-  hand-edit a seal, and never "fix" an old schema yourself.
+  hand-edit a seal, and never "fix" an old schema yourself. `migrate` also refreshes the managed skill, Justfile module
+  and git hook (never a file that is not backlog's own); `check` warns when they are out of date, and the user runs `migrate`.
 
 ## What you may add
 

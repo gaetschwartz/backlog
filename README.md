@@ -39,7 +39,7 @@ backlog repair-refs [--dry]
 backlog init [flags]
 backlog self install [--dir DIR] [--force]
 backlog self update [--check] [--version X.Y.Z]
-backlog migrate [--dry-run] [-r] [--remove-vendored]
+backlog migrate [--dry-run] [-r] [--no-files] [--remove-vendored]
 ```
 
 A note or query that starts with a dash goes after a double dash: `backlog create --tags ui --priority 2 -- "- note" README.md`.
@@ -129,6 +129,7 @@ whose pinned commit is missing from the clone is an error naming the id. Resolve
 - file name against id, id uniqueness, `blocked_by` targets (unknown ids, and cycles with the ids in order), tags (charset, configured vocabulary, `tags_required`);
 - a warning, never an error, for every tag with globs that none of the entry's locations match, unless its `out_of_scope` is `allow`;
 - a warning, never an error, for every entry still on an older schema (`N entries on schema 1, run `backlog migrate``) and for an older config;
+- a warning, never an error, for an installed skill, Justfile module or git hook that backlog manages but whose text differs from this binary's (`skill: .claude/skills/backlog/SKILL.md is out of date, run `backlog migrate``). It is silent when the feature is off in `[install]`, when the file is absent, and when the file is not backlog's own;
 - that the backlog directory holds only `<id>.toml` files and `.config.toml`: any other `*.toml` file (a hidden file, a
   name that is not an id) is an error naming the file, and a symlinked entry is an error;
 - the pin ref `refs/backlog/<id>/<added_at_commit>`: an absent ref is only a warning (fresh clones and CI have none), and
@@ -530,6 +531,19 @@ It prints a plan first (config changes, entries to upgrade, already current, ski
 - pin refs are keyed on the id and the commit, not on tags, so they are not touched (only legacy flat refs
   `refs/backlog/<id>` are converted);
 - a second run changes nothing and says so. `-r` prints the plan and the result as JSON.
+
+It also refreshes the files `backlog init` manages, so an update of the binary needs no separate `init`. Only the features
+recorded `true` in the config's `[install]` table are considered, and only files that are backlog's own: the skill
+(`.claude/skills/backlog/SKILL.md`, recognised by its `managed by backlog init` marker), the Justfile module
+(`backlog.Justfile` next to the entries, and its `mod backlog` line) and the git `pre-commit` hook (recognised by its
+marker). `migrate` never forces: a skill or hook that is not backlog's is reported as `left untouched`, with the hint
+(`backlog init --force-skill` for the skill), and this alone does not make the exit status non-zero. A file that is missing
+for a feature recorded `true` is created, as `init` would. The plan lists each file next to the config and the entries
+(`skill: update .claude/skills/backlog/SKILL.md`, `justfile: up to date`), `-r` adds a `files` array with
+`feature`, `status` (`up_to_date`, `update`, `left_untouched`, `create`), `path` and an optional `note`, and `--dry-run`
+writes none of it. The data is migrated first, then the files; skipped entries do not stop the files, but the exit status
+stays non-zero for them. `--no-files` restricts the run to the schema. The Claude Code hooks in `.claude/settings.json`
+are not part of this: they are merged into a JSON file the user owns, so they stay with `backlog init`.
 
 `migrate` works with or without the `legacy-migrate` cargo feature; the feature only adds the NUON step described next.
 

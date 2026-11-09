@@ -30,6 +30,10 @@ fn is_ours(text: &str, replace_legacy: bool) -> bool {
         .any(|line| line == MARKER || (replace_legacy && line == LEGACY_MARKER))
 }
 
+pub fn is_managed(text: &str) -> bool {
+    is_ours(text, false)
+}
+
 pub fn plan(
     hooks_dir: &Utf8Path,
     backlog_rel: &str,

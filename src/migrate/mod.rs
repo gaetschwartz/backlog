@@ -16,6 +16,7 @@ use serde::Serialize;
 use crate::config::{CONFIG_SCHEMA, Config};
 use crate::dir::{CONFIG_FILE, DEFAULT_DIR_NAME, backlog_dir, configured_dir_from_env};
 use crate::error::Error;
+use crate::init::refresh::{self, FileStatus, ManagedFile};
 use crate::refs::{convert_flat_refs, legacy_refs};
 use crate::repo::Repo;
 use crate::store::write_atomic;
@@ -31,6 +32,9 @@ pub struct MigrateArgs {
     /// Print JSON
     #[arg(short = 'r', long)]
     pub raw: bool,
+    /// Leave the managed skill, Justfile module and git hook alone
+    #[arg(long)]
+    pub no_files: bool,
     /// Also delete the vendored backlog-nu directory recorded by the old installer
     #[cfg(feature = "legacy-migrate")]
     #[arg(long)]
@@ -52,10 +56,21 @@ struct EntriesReport {
 }
 
 #[derive(Serialize)]
+struct FileReport {
+    feature: &'static str,
+    status: FileStatus,
+    path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+}
+
+#[derive(Serialize)]
 struct Report {
     dry_run: bool,
     config: Option<ConfigReport>,
     entries: EntriesReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    files: Option<Vec<FileReport>>,
     legacy_pin_refs: usize,
 }
 
@@ -111,6 +126,24 @@ async fn read_config(dir: &Utf8Path) -> Result<String, Error> {
         })?;
     Config::parse(&text, path.as_str())?;
     Ok(text)
+}
+
+fn print_files(files: &[ManagedFile]) {
+    for file in files {
+        let label = file.feature.label();
+        let path = &file.path;
+        match (file.status, &file.note) {
+            (FileStatus::UpToDate, _) => println!("{label}: up to date"),
+            (FileStatus::Update, _) => println!("{label}: update {path}"),
+            (FileStatus::Create, _) => {
+                println!("{label}: create {path} (missing; `backlog init` would create it)")
+            }
+            (FileStatus::LeftUntouched, note) => println!(
+                "{label}: left untouched {path} ({})",
+                note.as_deref().unwrap_or_default()
+            ),
+        }
+    }
 }
 
 fn print_plan(config: Option<&config_chain::Upgrade>, entries: &EntryPlan, legacy_refs: usize) {
@@ -172,8 +205,13 @@ async fn migrate_dir(
         problems: vec![message],
     })?;
     let pending_refs = legacy_refs(&repo.git.pin_refs().await?).count();
+    let files = match (&target.install, args.no_files) {
+        (Some(install), false) => Some(refresh::plan(repo.root(), &repo.rel, install).await?),
+        _ => None,
+    };
     if !args.raw {
         print_plan(config.as_ref(), &entry_plan, pending_refs);
+        print_files(files.as_deref().unwrap_or_default());
     }
     let mut report = Report {
         dry_run: args.dry_run,
@@ -187,6 +225,17 @@ async fn migrate_dir(
             current: entry_plan.current,
             skipped: entry_plan.skipped.clone(),
         },
+        files: files.as_ref().map(|files| {
+            files
+                .iter()
+                .map(|file| FileReport {
+                    feature: file.feature.key(),
+                    status: file.status,
+                    path: file.path.clone(),
+                    note: file.note.clone(),
+                })
+                .collect()
+        }),
         legacy_pin_refs: pending_refs,
     };
     let mut wrote = false;
@@ -203,6 +252,16 @@ async fn migrate_dir(
         report.entries.skipped.extend(applied.skipped);
         if pending_refs > 0 {
             wrote |= !convert_flat_refs(&repo).await?.is_empty();
+        }
+    }
+    let mut refreshed = 0;
+    if !args.dry_run {
+        for file in files.iter().flatten() {
+            file.apply()?;
+            refreshed += usize::from(matches!(
+                file.status,
+                FileStatus::Update | FileStatus::Create
+            ));
         }
     }
     let skipped = report.entries.skipped.len();
@@ -222,15 +281,23 @@ async fn migrate_dir(
                 ""
             }
         );
-    } else if skipped == 0 {
-        println!("nothing to migrate: the backlog is already on schema {CONFIG_SCHEMA}");
+    }
+    if !args.raw && !args.dry_run {
+        if refreshed > 0 {
+            println!("refreshed {refreshed} managed file(s)");
+        } else if !wrote && skipped == 0 {
+            println!("nothing to migrate: the backlog is already on schema {CONFIG_SCHEMA}");
+        }
     }
     if skipped > 0 {
         eprintln!(
             "{skipped} entries were skipped and left untouched; after reviewing a file the user decides with `backlog edit <id> --adopt`"
         );
     }
-    Ok(Outcome { wrote, skipped })
+    Ok(Outcome {
+        wrote: wrote || refreshed > 0,
+        skipped,
+    })
 }
 
 pub async fn run(args: &MigrateArgs) -> Result<ExitCode, Error> {

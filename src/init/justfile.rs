@@ -51,7 +51,7 @@ fn module_line(quote: char, backlog_rel: &str) -> String {
     )
 }
 
-fn module_path(backlog_rel: &str) -> String {
+pub fn module_path(backlog_rel: &str) -> String {
     if backlog_rel.is_empty() || backlog_rel == "." {
         MODULE_FILE.to_owned()
     } else {

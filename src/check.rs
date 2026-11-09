@@ -11,6 +11,7 @@ use crate::dir::{CONFIG_FILE, ENTRY_EXTENSION};
 use crate::entry::{EntryId, entry_ref, id_ref};
 use crate::error::{Error, MIGRATE_HINT};
 use crate::git::PinRef;
+use crate::init::refresh::{self, FileStatus};
 use crate::refs::{legacy_refs, pinned_ids, pins_held_elsewhere};
 use crate::repo::Repo;
 use crate::resolve::resolve_location;
@@ -284,6 +285,26 @@ fn outdated_findings(sources: &Sources) -> Vec<Finding> {
     findings
 }
 
+async fn managed_file_findings(repo: &Repo, config: &Config) -> Vec<Finding> {
+    let Some(install) = &config.install else {
+        return Vec::new();
+    };
+    let Ok(files) = refresh::plan(repo.root(), &repo.rel, install).await else {
+        return Vec::new();
+    };
+    files
+        .into_iter()
+        .filter(|file| file.status == FileStatus::Update)
+        .map(|file| {
+            Finding::new(
+                Level::Warning,
+                file.feature.label(),
+                format!("{} is out of date, run `backlog migrate`", file.path),
+            )
+        })
+        .collect()
+}
+
 async fn gather(repo: &Repo, sources: Sources, staged: bool) -> Result<Vec<Finding>, Error> {
     let all_refs = repo.git.pin_refs().await?;
     let refs: Vec<PinRef> = all_refs
@@ -310,6 +331,7 @@ async fn gather(repo: &Repo, sources: Sources, staged: bool) -> Result<Vec<Findi
     }
     let outdated = outdated_findings(&sources);
     findings.extend(outdated);
+    findings.extend(managed_file_findings(repo, &sources.config).await);
     for stray in &sources.strays {
         findings.push(Finding::new(
             Level::Error,

@@ -7,6 +7,7 @@ pub mod json;
 pub mod justfile;
 pub mod prompt;
 pub mod record;
+pub mod refresh;
 pub mod skill;
 pub mod style;
 
@@ -79,6 +80,16 @@ impl Feature {
             Self::Config => "config",
             Self::GitHook => "git hook",
             Self::ClaudeHook => "claude hook",
+            Self::Skill => "skill",
+            Self::Justfile => "justfile",
+        }
+    }
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Config => "config",
+            Self::GitHook => "git_hook",
+            Self::ClaudeHook => "claude_hook",
             Self::Skill => "skill",
             Self::Justfile => "justfile",
         }
