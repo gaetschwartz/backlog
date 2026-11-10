@@ -11,8 +11,8 @@ use self::hint::{Shell, default_install_dir, dir_on_path};
 pub use self::target::Target;
 use crate::error::{Error, Hint};
 use crate::init::files::{self, FileMode};
-use crate::init::style::{Mark, Style};
 use crate::net::{Accept, Http, NetError, UreqClient};
+use crate::theming::{Mark, Role, Themed, mark};
 use crate::version::{self, Version};
 
 pub const RELEASE_REPO: &str = "gaetschwartz/backlog";
@@ -356,7 +356,7 @@ fn user_agent() -> String {
     format!("{BINARY_NAME}/{}", version::CURRENT)
 }
 
-fn install_command(dir: Option<Utf8PathBuf>, force: bool, style: Style) -> Result<(), SelfError> {
+fn install_command(dir: Option<Utf8PathBuf>, force: bool) -> Result<(), SelfError> {
     let dir = match dir {
         Some(dir) => absolute(&dir)?,
         None => default_install_dir().ok_or(SelfError::NoDefaultDir)?,
@@ -366,16 +366,16 @@ fn install_command(dir: Option<Utf8PathBuf>, force: bool, style: Style) -> Resul
     let version = Version::current();
     match outcome {
         InstallOutcome::Installed { dest } => {
-            anstream::println!(
+            println!(
                 "{} installed {BINARY_NAME} {version} to {}",
-                style.mark(Mark::Done),
-                style.bold(&dest)
+                mark(Mark::Done),
+                dest.role(Role::Heading)
             );
         }
         InstallOutcome::AlreadyInstalled { dest } => {
-            anstream::println!(
+            println!(
                 "{} {BINARY_NAME} {version} is already installed at {dest}",
-                style.mark(Mark::Unchanged)
+                mark(Mark::Unchanged)
             );
         }
     }
@@ -383,24 +383,20 @@ fn install_command(dir: Option<Utf8PathBuf>, force: bool, style: Style) -> Resul
         let shell = Shell::detect(std::env::var(SHELL_VAR).ok().as_deref());
         let home = std::env::var(HOME_VAR).ok().map(Utf8PathBuf::from);
         let hint = shell.path_hint(&dir, home.as_deref());
-        anstream::println!(
+        println!(
             "{} {dir} is not on your PATH; add it with:",
-            style.mark(Mark::Warn)
+            mark(Mark::Warn)
         );
-        anstream::println!("    {}", style.bold(&hint.command));
+        println!("    {}", hint.command.role(Role::Heading));
         if let Some(file) = hint.persist_in {
-            anstream::println!("  and put that line in {file} to keep it");
+            println!("  and put that line in {file} to keep it");
         }
     }
-    anstream::println!("next: run `{BINARY_NAME} init` inside a git repository");
+    println!("next: run `{BINARY_NAME} init` inside a git repository");
     Ok(())
 }
 
-fn update_command(
-    check_only: bool,
-    version: Option<String>,
-    style: Style,
-) -> Result<(), SelfError> {
+fn update_command(check_only: bool, version: Option<String>) -> Result<(), SelfError> {
     let version = version
         .map(|text| Version::parse(&text).ok_or(SelfError::BadVersion { text }))
         .transpose()?;
@@ -415,21 +411,21 @@ fn update_command(
     };
     match update(&http, &ReleaseSource::from_env(), target, &exe, &request)? {
         UpdateOutcome::UpToDate { current } => {
-            anstream::println!(
+            println!(
                 "{} {BINARY_NAME} {current} is up to date",
-                style.mark(Mark::Unchanged)
+                mark(Mark::Unchanged)
             );
         }
         UpdateOutcome::Available { current, latest } => {
-            anstream::println!(
+            println!(
                 "{} {BINARY_NAME} {latest} is available (you have {current}); run `{BINARY_NAME} self update`",
-                style.mark(Mark::Warn)
+                mark(Mark::Warn)
             );
         }
         UpdateOutcome::Updated { from, to } => {
-            anstream::println!(
+            println!(
                 "{} updated {BINARY_NAME} {from} -> {to} at {exe}",
-                style.mark(Mark::Done)
+                mark(Mark::Done)
             );
         }
     }
@@ -437,18 +433,17 @@ fn update_command(
 }
 
 pub async fn run(args: SelfArgs) -> Result<(), Error> {
-    let style = Style::for_stdout();
     let (label, joined) = match args.command {
         SelfCommand::Install { dir, force } => (
             "cannot install backlog",
-            tokio::task::spawn_blocking(move || install_command(dir, force, style)).await,
+            tokio::task::spawn_blocking(move || install_command(dir, force)).await,
         ),
         SelfCommand::Update {
             check_only,
             version,
         } => (
             "cannot update backlog",
-            tokio::task::spawn_blocking(move || update_command(check_only, version, style)).await,
+            tokio::task::spawn_blocking(move || update_command(check_only, version)).await,
         ),
     };
     joined

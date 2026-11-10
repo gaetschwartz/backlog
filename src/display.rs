@@ -1,4 +1,7 @@
+use std::fmt::{self, Display};
+
 use crate::entry::EntryId;
+use crate::theming::{self, Role, Stream, Themed};
 
 const SUMMARY_WIDTH: usize = 72;
 const ELLIPSIS: char = '…';
@@ -19,8 +22,48 @@ fn summary(note: &str) -> String {
 }
 
 /// The one canonical way to name an entry for humans and agents: `` `<id>` (P<priority>) <summary> ``.
+/// `Display` themes it for the chosen stream; `plain` is the uncoloured text for machine consumers.
+pub struct EntryLine {
+    id: EntryId,
+    priority: i64,
+    summary: String,
+    stream: Stream,
+}
+
+impl EntryLine {
+    pub fn new(id: &EntryId, priority: i64, note: &str) -> Self {
+        Self {
+            id: id.clone(),
+            priority,
+            summary: summary(note),
+            stream: Stream::Stdout,
+        }
+    }
+
+    pub fn on_stderr(mut self) -> Self {
+        self.stream = Stream::Stderr;
+        self
+    }
+
+    pub fn plain(&self) -> String {
+        format!("`{}` (P{}) {}", self.id, self.priority, self.summary)
+    }
+}
+
+impl Display for EntryLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "`{}` ({}) {}",
+            (&self.id).role(Role::Id).on(self.stream),
+            theming::priority(self.priority).on(self.stream),
+            self.summary
+        )
+    }
+}
+
 pub fn entry_line(id: &EntryId, priority: i64, note: &str) -> String {
-    format!("`{id}` (P{priority}) {}", summary(note))
+    EntryLine::new(id, priority, note).plain()
 }
 
 #[cfg(test)]

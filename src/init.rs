@@ -10,7 +10,6 @@ pub mod record;
 pub mod refresh;
 pub mod skill;
 pub mod stamp;
-pub mod style;
 
 use camino::{Utf8Path, Utf8PathBuf};
 
@@ -19,11 +18,11 @@ use self::prompt::Asker;
 pub use self::prompt::{LinePrompter, Prompter};
 use self::record::TagSetup;
 pub use self::skill::SkillPolicy;
-pub use self::style::Style;
 use crate::config::{Config, Install};
 use crate::dir::{self, CONFIG_FILE, DEFAULT_DIR_NAME};
 use crate::error::Error;
 use crate::git::{self, Git};
+use crate::theming::{self, Mark, Role, Themed};
 use crate::version::Version;
 use crate::vocab::normalize_ordered;
 
@@ -285,54 +284,55 @@ fn ask_toggle(
     }
 }
 
-fn state_text(style: Style, plan: &FeaturePlan) -> String {
+fn state_text(plan: &FeaturePlan) -> String {
     match plan.outcome() {
-        Outcome::Changed => style.bold("will change").to_string(),
-        Outcome::AlreadyUpToDate => style.dim("already up to date").to_string(),
-        Outcome::Skipped(SkipReason::Disabled) => style.dim("skipped (disabled)").to_string(),
+        Outcome::Changed => "will change".role(Role::Heading).to_string(),
+        Outcome::AlreadyUpToDate => "already up to date".role(Role::Muted).to_string(),
+        Outcome::Skipped(SkipReason::Disabled) => {
+            "skipped (disabled)".role(Role::Muted).to_string()
+        }
     }
 }
 
-fn print_plan(style: Style, root: &Utf8Path, plans: &[(Feature, FeaturePlan)], notes: &[String]) {
-    anstream::println!("{} {}", style.bold("backlog init"), style.dim(root));
-    anstream::println!();
+fn print_plan(root: &Utf8Path, plans: &[(Feature, FeaturePlan)], notes: &[String]) {
+    println!(
+        "{} {}",
+        "backlog init".role(Role::Heading),
+        root.role(Role::Muted)
+    );
+    println!();
     for (feature, plan) in plans {
         let detail = plan
             .detail
             .as_deref()
-            .map(|detail| format!(" {}", style.dim(format!("({detail})"))))
+            .map(|detail| format!(" {}", format!("({detail})").role(Role::Muted)))
             .unwrap_or_default();
-        anstream::println!(
-            "  {:<12} {}{detail}",
-            feature.label(),
-            state_text(style, plan)
-        );
+        println!("  {:<12} {}{detail}", feature.label(), state_text(plan));
         for change in &plan.changes {
-            anstream::println!("      {} {}", style.dim("-"), change.describe(root));
+            println!("      {} {}", "-".role(Role::Muted), change.describe(root));
         }
     }
     for note in notes {
-        anstream::println!();
-        anstream::println!("{} {note}", style.mark(style::Mark::Warn));
+        println!();
+        println!("{} {note}", theming::mark(Mark::Warn));
     }
-    anstream::println!();
+    println!();
 }
 
-fn print_applied(style: Style, report: &Report) {
+fn print_applied(report: &Report) {
     for (feature, outcome) in &report.features {
         let (mark, text) = match outcome {
-            Outcome::Changed => (style::Mark::Done, "written"),
-            Outcome::AlreadyUpToDate => (style::Mark::Unchanged, "already up to date"),
-            Outcome::Skipped(_) => (style::Mark::Unchanged, "skipped"),
+            Outcome::Changed => (Mark::Done, "written"),
+            Outcome::AlreadyUpToDate => (Mark::Unchanged, "already up to date"),
+            Outcome::Skipped(_) => (Mark::Unchanged, "skipped"),
         };
-        anstream::println!("{} {:<12} {text}", style.mark(mark), feature.label());
+        println!("{} {:<12} {text}", theming::mark(mark), feature.label());
     }
 }
 
 pub async fn execute(
     cwd: &Utf8Path,
     args: &InitArgs,
-    style: Style,
     prompter: &mut dyn Prompter,
 ) -> Result<Report, Error> {
     let cwd = dir::canonicalize(cwd).map_err(io_error(cwd))?;
@@ -446,7 +446,7 @@ pub async fn execute(
         ),
     ]);
 
-    print_plan(style, &root, &plans, &notes);
+    print_plan(&root, &plans, &notes);
     let outcomes = |plans: &[(Feature, FeaturePlan)]| -> Vec<(Feature, Outcome)> {
         plans
             .iter()
@@ -455,9 +455,9 @@ pub async fn execute(
     };
     let nothing_to_do = plans.iter().all(|(_, plan)| plan.changes.is_empty());
     if nothing_to_do {
-        anstream::println!(
+        println!(
             "{} everything is already up to date",
-            style.mark(style::Mark::Unchanged)
+            theming::mark(Mark::Unchanged)
         );
         return Ok(Report {
             features: outcomes(&plans),
@@ -465,10 +465,7 @@ pub async fn execute(
         });
     }
     if args.dry_run {
-        anstream::println!(
-            "{} dry run: nothing was changed",
-            style.mark(style::Mark::Warn)
-        );
+        println!("{} dry run: nothing was changed", theming::mark(Mark::Warn));
         return Ok(Report {
             features: outcomes(&plans),
             applied: false,
@@ -476,10 +473,7 @@ pub async fn execute(
     }
     let approved = asker.confirm("Apply these changes?", true)?;
     if !approved {
-        anstream::println!(
-            "{} aborted: nothing was changed",
-            style.mark(style::Mark::Warn)
-        );
+        println!("{} aborted: nothing was changed", theming::mark(Mark::Warn));
         return Ok(Report {
             features: outcomes(&plans),
             applied: false,
@@ -494,9 +488,9 @@ pub async fn execute(
         features,
         applied: true,
     };
-    print_applied(style, &report);
-    anstream::println!();
-    anstream::println!("review the changes and commit them");
+    print_applied(&report);
+    println!();
+    println!("review the changes and commit them");
     Ok(report)
 }
 
@@ -515,7 +509,5 @@ pub async fn run(args: InitArgs) -> Result<(), Error> {
             })
         })?;
     let mut prompter = LinePrompter::stdio();
-    execute(&cwd, &args, Style::for_stdout(), &mut prompter)
-        .await
-        .map(drop)
+    execute(&cwd, &args, &mut prompter).await.map(drop)
 }

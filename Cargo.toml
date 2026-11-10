@@ -23,8 +23,6 @@ name = "backlog"
 path = "src/main.rs"
 
 [dependencies]
-anstream = "1.0.0"
-anstyle = "1.0.14"
 camino = "1.2.6"
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
 clap = { version = "4.6.7", features = ["derive", "env", "wrap_help"] }
@@ -36,6 +34,7 @@ jiff = { version = "0.2.38", features = ["serde"] }
 nu-protocol = { version = "0.116.1", default-features = false, optional = true }
 nuon = { version = "0.116.1", default-features = false, optional = true }
 oopsie = "0.1.1"
+owo-colors = "4"
 regex = "1.13.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

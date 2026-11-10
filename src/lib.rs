@@ -37,5 +37,6 @@ pub mod selfcmd;
 pub mod show;
 pub mod store;
 pub mod tags;
+pub mod theming;
 pub mod version;
 pub mod vocab;

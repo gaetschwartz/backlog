@@ -5,7 +5,7 @@ use jiff::Timestamp;
 
 use crate::config::Config;
 use crate::deps::dependents_of;
-use crate::display::entry_line;
+use crate::display::EntryLine;
 use crate::duplicates::{find_duplicate, overlap_notes};
 use crate::entry::{CommitSha, EntryId, Location};
 use crate::error::Error;
@@ -36,7 +36,7 @@ pub struct NewEntry<'a> {
 
 pub struct Created {
     pub id: EntryId,
-    pub line: String,
+    pub line: EntryLine,
     pub rewritten: Vec<Location>,
     pub notes: Vec<String>,
     pub tags: Vec<String>,
@@ -167,7 +167,7 @@ pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<Created, Er
     .await?;
     pin.announce();
     Ok(Created {
-        line: entry_line(&id, new.priority, new.note),
+        line: EntryLine::new(&id, new.priority, new.note),
         id,
         rewritten: resolved.rewritten,
         notes,
@@ -182,7 +182,7 @@ pub struct Removed {
     pub kept: Vec<String>,
     pub dependents: Vec<String>,
     pub unparseable: bool,
-    pub line: Option<String>,
+    pub line: Option<EntryLine>,
     pub staged: Option<String>,
 }
 
@@ -256,7 +256,7 @@ pub async fn remove_entries(
             let line = match condition {
                 Condition::Usable => {
                     let entry = find_entry(&repo.dir, id).await?;
-                    Some(entry_line(&entry.id, entry.priority, &entry.note))
+                    Some(EntryLine::new(&entry.id, entry.priority, &entry.note))
                 }
                 Condition::Unparseable => None,
             };

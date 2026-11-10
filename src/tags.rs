@@ -9,6 +9,7 @@ use crate::lifecycle::{Outcome, retag_entries};
 use crate::repo::Repo;
 use crate::scope::Scope;
 use crate::store::{read_all, write_atomic};
+use crate::theming::{Role, Themed};
 use crate::vocab::normalize_ordered;
 
 pub fn render(config: &Config) -> String {
@@ -21,16 +22,17 @@ pub fn render(config: &Config) -> String {
         Some(vocabulary) => {
             for (name, def) in vocabulary.iter() {
                 let policy = def.out_of_scope.unwrap_or(config.out_of_scope);
-                let mut line = name.to_owned();
+                let mut line = name.role(Role::Tag).to_string();
                 if !def.description.is_empty() {
                     line.push_str(&format!("  {}", def.description));
                 }
                 if !def.globs.is_empty() {
-                    line.push_str(&format!(
-                        "  [globs: {}; out of scope: {}]",
+                    let scope = format!(
+                        "[globs: {}; out of scope: {}]",
                         def.globs.join(", "),
                         policy.name()
-                    ));
+                    );
+                    line.push_str(&format!("  {}", scope.role(Role::Muted)));
                 }
                 lines.push(line);
             }
@@ -64,20 +66,30 @@ pub fn to_json(config: &Config) -> Value {
 
 fn join_or_none(tags: &[&str]) -> String {
     if tags.is_empty() {
-        "-".to_owned()
+        "-".role(Role::Muted).to_string()
     } else {
-        tags.join(", ")
+        tags.join(", ").role(Role::Tag).to_string()
     }
 }
 
 pub fn render_of(scope: &Scope, locations: &[Location]) -> String {
     let mut lines: Vec<String> = locations
         .iter()
-        .map(|l| format!("{}  {}", l.display(), join_or_none(&scope.tags_for(l))))
+        .map(|l| {
+            format!(
+                "{}  {}",
+                l.display().role(Role::Path),
+                join_or_none(&scope.tags_for(l))
+            )
+        })
         .collect();
     let inferred = scope.infer(locations);
     let names: Vec<&str> = inferred.iter().map(String::as_str).collect();
-    lines.push(format!("inferred: {}", join_or_none(&names)));
+    lines.push(format!(
+        "{} {}",
+        "inferred:".role(Role::Muted),
+        join_or_none(&names)
+    ));
     lines.join("\n")
 }
 

@@ -1,12 +1,13 @@
 use serde::Serialize;
 
-use crate::display::entry_line;
+use crate::display::EntryLine;
 use crate::entry::{EntryId, Location, entry_ref};
 use crate::error::Error;
-use crate::query::{date_time_part, entry_json, priority_label, tags_label};
+use crate::query::{date_time_part, entry_json, tags_label};
 use crate::repo::Repo;
 use crate::schema::Entry;
 use crate::store::parse_entry;
+use crate::theming::{self, Role, Themed};
 
 pub const DEFAULT_CONTEXT: usize = 3;
 const SHORT_SHA: usize = 8;
@@ -281,55 +282,62 @@ impl Expanded {
 
     pub fn render(&self) -> String {
         let entry = &self.entry;
+        let sha = short(&self.reference.sha).role(Role::Sha);
         let provenance = match self.reference.source {
-            RefSource::Head => format!(
-                "HEAD ({}), not the pinned commit",
-                short(&self.reference.sha)
-            ),
+            RefSource::Head => format!("HEAD ({sha}), not the pinned commit"),
             RefSource::Pin | RefSource::Commit => format!(
-                "{} ({}), {}",
+                "{} ({sha}), {}",
                 self.reference.name,
-                short(&self.reference.sha),
                 standing(&self.reference)
             ),
         };
+        let notice = "NOTICE:".role(Role::Warning);
         let mut lines: Vec<String> = Vec::new();
         if !entry.seal_valid() {
-            lines.push(SEAL_WARNING.to_owned());
+            lines.push(SEAL_WARNING.role(Role::Warning).to_string());
         }
-        lines.push(entry_line(&entry.id, entry.priority, &entry.note));
+        lines.push(EntryLine::new(&entry.id, entry.priority, &entry.note).to_string());
         lines.push(format!(
             "{}  {}  {}  {}",
-            entry.id,
-            priority_label(entry.priority),
+            (&entry.id).role(Role::Id),
+            theming::priority(entry.priority),
             tags_label(&entry.tags),
-            date_time_part(entry.added)
+            date_time_part(entry.added).role(Role::Date)
         ));
-        lines.push(format!("ref: {provenance}"));
-        if let Some(notice) = &self.reference.notice {
-            lines.push(format!("NOTICE: {notice}"));
+        lines.push(format!("{} {provenance}", "ref:".role(Role::Muted)));
+        if let Some(text) = &self.reference.notice {
+            lines.push(format!("{notice} {text}"));
         }
         if !entry.blocked_by.is_empty() {
-            lines.push(format!("blocked by: {}", join_ids(&entry.blocked_by)));
+            lines.push(format!(
+                "{} {}",
+                "blocked by:".role(Role::Muted),
+                join_ids(&entry.blocked_by)
+            ));
         }
         if !self.blocks.is_empty() {
-            lines.push(format!("blocks: {}", join_ids(&self.blocks)));
+            lines.push(format!(
+                "{} {}",
+                "blocks:".role(Role::Muted),
+                join_ids(&self.blocks)
+            ));
         }
         if let Some(resolution) = &entry.resolution {
-            let when = date_time_part(resolution.resolved);
+            let when = date_time_part(resolution.resolved).role(Role::Date);
+            let label = "resolved:".role(Role::Success);
             lines.push(match &self.resolved_in_commit {
-                Some(sha) => format!("resolved: {when} in {}", short(sha)),
-                None => format!("resolved: {when} (not committed yet)"),
+                Some(sha) => format!("{label} {when} in {}", short(sha).role(Role::Sha)),
+                None => format!("{label} {when} (not committed yet)"),
             });
             if let Some(note) = &resolution.note {
-                lines.push(format!("resolution: {note}"));
+                lines.push(format!("{} {note}", "resolution:".role(Role::Muted)));
             }
         }
         lines.push(String::new());
         lines.push(entry.note.clone());
         if self.locations.is_empty() {
             lines.push(String::new());
-            lines.push("NOTICE: legacy entry without locations".to_owned());
+            lines.push(format!("{notice} legacy entry without locations"));
         }
         for location in &self.locations {
             lines.push(String::new());
@@ -349,20 +357,26 @@ fn standing(reference: &ResolvedRef) -> String {
 
 fn join_ids(ids: &[EntryId]) -> String {
     ids.iter()
-        .map(EntryId::as_str)
+        .map(|id| id.as_str().role(Role::Id).to_string())
         .collect::<Vec<_>>()
         .join(", ")
 }
 
 fn render_location(expanded: &ExpandedLocation) -> String {
     let tag = match expanded.changed_since {
-        Some(true) => "  [file CHANGED since that commit]",
-        Some(false) => "  [file unchanged since that commit]",
-        None => "",
+        Some(true) => format!(
+            "  {}",
+            "[file CHANGED since that commit]".role(Role::Warning)
+        ),
+        Some(false) => format!(
+            "  {}",
+            "[file unchanged since that commit]".role(Role::Muted)
+        ),
+        None => String::new(),
     };
-    let mut out = format!("== {}{tag}", expanded.location.display());
+    let mut out = format!("== {}{tag}", expanded.location.display().role(Role::Path));
     if let Some(notice) = &expanded.notice {
-        out.push_str(&format!("\n  ! {notice}"));
+        out.push_str(&format!("\n  {} {notice}", "!".role(Role::Warning)));
     }
     let width = expanded.lines.last().map_or(1, |l| l.n.to_string().len());
     for line in &expanded.lines {

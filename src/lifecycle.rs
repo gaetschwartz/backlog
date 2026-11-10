@@ -1,5 +1,5 @@
 use crate::config::Config;
-use crate::display::entry_line;
+use crate::display::EntryLine;
 use crate::error::Error;
 use crate::ids;
 use crate::lock::with_entry_lock;
@@ -17,14 +17,14 @@ pub enum Transition {
 
 pub struct Done {
     pub transition: Transition,
-    pub line: String,
+    pub line: EntryLine,
 }
 
 impl Done {
     fn new(transition: Transition, entry: &Entry) -> Self {
         Self {
             transition,
-            line: entry_line(&entry.id, entry.priority, &entry.note),
+            line: EntryLine::new(&entry.id, entry.priority, &entry.note),
         }
     }
 }

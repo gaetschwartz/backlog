@@ -10,6 +10,7 @@ use crate::entry::{EntryId, PRIORITY_MAX, PRIORITY_MIN};
 use crate::error::Error;
 use crate::schema::Entry;
 use crate::scope::PathMatcher;
+use crate::theming::{self, Role, Themed};
 
 const NOTE_WIDTH: usize = 100;
 const NO_LOCATION: &str = "(no location)";
@@ -404,15 +405,11 @@ fn one_line(note: &str) -> String {
     format!("{}{ELLIPSIS}", &first[..cut])
 }
 
-pub fn priority_label(priority: i64) -> String {
-    format!("P{priority}")
-}
-
 pub fn tags_label(tags: &[String]) -> String {
     if tags.is_empty() {
-        "-".to_owned()
+        "-".role(Role::Muted).to_string()
     } else {
-        tags.join(",")
+        tags.join(",").role(Role::Tag).to_string()
     }
 }
 
@@ -449,23 +446,30 @@ pub fn render_list(entries: &[Entry]) -> String {
     let mut blocks = Vec::with_capacity(entries.len());
     for entry in entries {
         let place = match entry.locations.split_first() {
-            None => NO_LOCATION.to_owned(),
-            Some((first, [])) => first.display(),
-            Some((first, rest)) => format!("{} (+{})", first.display(), rest.len()),
+            None => NO_LOCATION.role(Role::Muted).to_string(),
+            Some((first, [])) => first.display().role(Role::Path).to_string(),
+            Some((first, rest)) => format!(
+                "{} {}",
+                first.display().role(Role::Path),
+                format!("(+{})", rest.len()).role(Role::Muted)
+            ),
         };
-        let date = date_part(entry.added);
+        let date = date_part(entry.added).role(Role::Date);
         let state = entry.resolution.as_ref().map_or_else(String::new, |r| {
-            format!("  [resolved {}]", date_part(r.resolved))
+            format!(
+                "  {}",
+                format!("[resolved {}]", date_part(r.resolved)).role(Role::Success)
+            )
         });
         let seal = if entry.seal_valid() {
-            ""
+            String::new()
         } else {
-            SEAL_MISMATCH_TAG
+            SEAL_MISMATCH_TAG.role(Role::Warning).to_string()
         };
         blocks.push(format!(
             "{}  {}  {}  {}  {}{}{}\n    {}",
-            entry.id,
-            priority_label(entry.priority),
+            (&entry.id).role(Role::Id),
+            theming::priority(entry.priority),
             tags_label(&entry.tags),
             date,
             place,

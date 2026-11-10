@@ -12,6 +12,7 @@ use crate::repo::Repo;
 use crate::resolve::resolve_location;
 use crate::schema::Entry;
 use crate::store::{find_entry, read_files, write_entry};
+use crate::theming::{Role, Themed};
 
 const ORIGIN_HEAD: &str = "refs/remotes/origin/HEAD";
 
@@ -150,41 +151,60 @@ impl RepinReport {
     }
 
     pub fn render(&self, dry: bool) -> Option<String> {
-        let id = &self.id;
+        let plain_id = &self.id;
+        let id = plain_id.role(Role::Id);
         let outcome = self.result.as_ref().ok()?;
         Some(match outcome {
             RepinOutcome::Repinned { from, to, moved } => {
-                let verb = if dry { "would repin" } else { "repinned" };
-                let mut line = format!("{verb} {id} {} -> {}", short(from), short(to));
+                let verb = if dry {
+                    "would repin".role(Role::Muted)
+                } else {
+                    "repinned".role(Role::Success)
+                };
+                let mut line = format!(
+                    "{verb} {id} {} -> {}",
+                    short(from).role(Role::Sha),
+                    short(to).role(Role::Sha)
+                );
                 for (old, new) in moved {
-                    line.push_str(&format!(" ({} -> {})", old.display(), new.display()));
+                    line.push_str(&format!(
+                        " ({} -> {})",
+                        old.display().role(Role::Path),
+                        new.display().role(Role::Path)
+                    ));
                 }
                 line
             }
-            RepinOutcome::AlreadyThere => format!("{id}: already pinned there"),
-            RepinOutcome::NotYet => format!("{id}: not repinned yet: {HEAD_OFF_REMOTE}"),
-            RepinOutcome::Skipped(Skip::Resolved) => format!("{id}: skipped, it is resolved"),
-            RepinOutcome::Skipped(Skip::NoLocations) => {
-                format!("{id}: skipped, it has no locations")
+            RepinOutcome::AlreadyThere => {
+                format!("{id}: {}", "already pinned there".role(Role::Muted))
             }
-            RepinOutcome::Skipped(Skip::AlreadyPublished) => {
-                format!("{id}: skipped, its pin is already on a remote branch")
+            RepinOutcome::NotYet => format!(
+                "{id}: {}",
+                format!("not repinned yet: {HEAD_OFF_REMOTE}").role(Role::Muted)
+            ),
+            RepinOutcome::Skipped(skip) => {
+                let reason = match skip {
+                    Skip::Resolved => "skipped, it is resolved",
+                    Skip::NoLocations => "skipped, it has no locations",
+                    Skip::AlreadyPublished => "skipped, its pin is already on a remote branch",
+                };
+                format!("{id}: {}", reason.role(Role::Muted))
             }
             RepinOutcome::Manual { locations, reason } => {
-                let edit = edit_command(id, locations);
+                let edit = edit_command(plain_id, locations);
+                let needs = "needs a manual edit:".role(Role::Warning);
                 match reason {
                     Manual::MissingCommit { commit } => format!(
-                        "{id}: needs a manual edit: pinned commit {} is not in this clone, so the cited lines cannot be checked; once you have checked them at HEAD, run: {edit}",
-                        short(commit)
+                        "{id}: {needs} pinned commit {} is not in this clone, so the cited lines cannot be checked; once you have checked them at HEAD, run: {edit}",
+                        short(commit).role(Role::Sha)
                     ),
                     Manual::Changed { lines } => format!(
-                        "{id}: needs a manual edit: {}; update the locations, then run: {edit}",
+                        "{id}: {needs} {}; update the locations, then run: {edit}",
                         lines.join("; ")
                     ),
-                    Manual::Invalid { problems } => format!(
-                        "{id}: needs a manual edit: {}; run: {edit}",
-                        problems.join("; ")
-                    ),
+                    Manual::Invalid { problems } => {
+                        format!("{id}: {needs} {}; run: {edit}", problems.join("; "))
+                    }
                 }
             }
         })

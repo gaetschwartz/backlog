@@ -2,6 +2,7 @@ use std::process::ExitCode;
 
 use backlog::cli::{Cli, dispatch};
 use backlog::report;
+use backlog::theming::{Stream, color_enabled};
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
 
@@ -16,6 +17,7 @@ fn init_tracing(verbose: u8) {
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
+        .with_ansi(color_enabled(Stream::Stderr))
         .without_time()
         .init();
 }
@@ -33,6 +35,7 @@ async fn main() -> ExitCode {
             };
         }
     };
+    let cli = cli.install();
     init_tracing(cli.verbose);
     match dispatch(&cli.command).await {
         Ok(code) => code,

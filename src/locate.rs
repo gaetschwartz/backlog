@@ -13,6 +13,7 @@ use crate::error::Error;
 use crate::repo::Repo;
 use crate::schema::Entry;
 use crate::show::{RefSource, resolve_ref};
+use crate::theming::{Role, Themed};
 
 use blame::{blamed_fates, parse_porcelain};
 use changes::{Changes, parse_name_status};
@@ -66,45 +67,66 @@ fn short(sha: &str) -> &str {
 
 impl Translation {
     pub fn render(&self) -> String {
-        let old = self.old.display();
+        let old = self.old.display().role(Role::Path);
         let by = |verb: &str| {
-            self.commit
-                .as_deref()
-                .map_or(String::new(), |sha| format!(" {verb} {}", short(sha)))
+            self.commit.as_deref().map_or(String::new(), |sha| {
+                format!(" {verb} {}", short(sha).role(Role::Sha))
+            })
         };
         let mut line = match (self.status, &self.new) {
-            (Status::Unchanged, Some(new)) if *new == self.old => format!("{old}  unchanged"),
+            (Status::Unchanged, Some(new)) if *new == self.old => {
+                format!("{old}  {}", "unchanged".role(Role::Muted))
+            }
             (Status::Unchanged, Some(new)) => {
                 let moved = if new.path == self.old.path {
-                    ""
+                    String::new()
                 } else {
-                    " (moved)"
+                    format!(" {}", "(moved)".role(Role::Muted))
                 };
-                format!("{old}  unchanged -> {}{moved}", new.display())
+                format!(
+                    "{old}  {} -> {}{moved}",
+                    "unchanged".role(Role::Muted),
+                    new.display().role(Role::Path)
+                )
             }
-            (Status::Unchanged, None) => format!("{old}  unchanged"),
+            (Status::Unchanged, None) => format!("{old}  {}", "unchanged".role(Role::Muted)),
             (Status::Modified, Some(new)) => format!(
-                "{old}  modified -> {} (edited{}; the entry may be stale)",
-                new.display(),
+                "{old}  {} -> {} (edited{}; the entry may be stale)",
+                "modified".role(Role::Warning),
+                new.display().role(Role::Path),
                 by("in")
             ),
             (Status::Modified, None) => {
-                format!("{old}  modified (the entry may be stale)")
+                format!(
+                    "{old}  {} (the entry may be stale)",
+                    "modified".role(Role::Warning)
+                )
             }
-            (Status::Deleted, _) => format!("{old}  deleted{}", by("by")),
+            (Status::Deleted, _) => {
+                format!("{old}  {}{}", "deleted".role(Role::Error), by("by"))
+            }
             (Status::FileDeleted, Some(new)) => format!(
-                "{old}  file-deleted{} (lines survive in {})",
+                "{old}  {}{} (lines survive in {})",
+                "file-deleted".role(Role::Error),
                 by("by"),
-                new.path
+                (&new.path).role(Role::Path)
             ),
-            (Status::FileDeleted, None) => format!("{old}  file-deleted{}", by("by")),
+            (Status::FileDeleted, None) => {
+                format!("{old}  {}{}", "file-deleted".role(Role::Error), by("by"))
+            }
             (Status::Error, _) => format!(
-                "{old}  error: {}",
+                "{old}  {} {}",
+                "error:".role(Role::Error),
                 self.message.as_deref().unwrap_or("cannot be translated")
             ),
         };
         if self.approximate && self.status != Status::Error {
-            line.push_str(" [approximate: the pinned commit is not an ancestor of HEAD]");
+            line.push(' ');
+            line.push_str(
+                &"[approximate: the pinned commit is not an ancestor of HEAD]"
+                    .role(Role::Muted)
+                    .to_string(),
+            );
         }
         line
     }

@@ -1,4 +1,5 @@
 use std::process::ExitCode;
+use std::sync::OnceLock;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::{Args, Parser, Subcommand};
@@ -8,7 +9,7 @@ use crate::config::Config;
 use crate::conflict::{self, Refusal};
 use crate::deps::blocks;
 use crate::dir::{self, ENV_PATH};
-use crate::display::entry_line;
+use crate::display::EntryLine;
 use crate::edit::{Changes, adopt_entry, edit_entry};
 use crate::entry::{Location, entry_ref};
 use crate::error::Error;
@@ -30,18 +31,41 @@ use crate::scope::{PathMatcher, Scope};
 use crate::show::{DEFAULT_CONTEXT, expand_entry};
 use crate::store::{entry_ids_on_disk, find_entry, read_all, read_entries};
 use crate::tags::VocabularyChange;
+use crate::theming::{ColorMode, Role, Themed};
 
 #[derive(Parser)]
 #[command(
     name = "backlog",
     version,
-    about = "A project backlog stored as one sealed file per entry"
+    about = "A project backlog stored as one sealed file per entry",
+    styles = crate::theming::clap_styles()
 )]
 pub struct Cli {
     #[arg(short, long, global = true, action = clap::ArgAction::Count, help = "Log diagnostics to stderr (repeat for more; RUST_LOG overrides)")]
     pub verbose: u8,
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        default_value_t,
+        value_name = "WHEN",
+        help = "When to colour output"
+    )]
+    pub color: ColorMode,
     #[command(subcommand)]
     pub command: Command,
+}
+
+static GLOBAL: OnceLock<Cli> = OnceLock::new();
+
+impl Cli {
+    pub fn install(self) -> &'static Self {
+        GLOBAL.get_or_init(|| self)
+    }
+
+    pub fn global() -> Option<&'static Self> {
+        GLOBAL.get()
+    }
 }
 
 #[derive(Subcommand)]
@@ -496,7 +520,11 @@ async fn run_show(dir: &Utf8Path, args: &ShowArgs) -> Result<ExitCode, Error> {
     } else {
         println!("{}", expanded.render());
         if let Some(now) = &now {
-            println!("\nnow (HEAD {}):", &now.head[..now.head.len().min(8)]);
+            println!(
+                "\n{} (HEAD {}):",
+                "now".role(Role::Heading),
+                now.head[..now.head.len().min(8)].role(Role::Sha)
+            );
             for line in now.render_lines() {
                 println!("  {line}");
             }
@@ -536,7 +564,7 @@ async fn run_locate(dir: &Utf8Path, args: &LocateArgs) -> Result<ExitCode, Error
     } else {
         for translation in &found {
             for line in translation.render_lines() {
-                println!("{}  {line}", translation.id);
+                println!("{}  {line}", (&translation.id).role(Role::Id));
             }
         }
     }
@@ -586,17 +614,22 @@ async fn run_create(dir: &Utf8Path, args: &CreateArgs) -> Result<ExitCode, Error
         eprintln!("{note}");
     }
     for warning in &created.warnings {
-        eprintln!("warning: {warning}");
+        eprintln!("{} {warning}", "warning:".role(Role::Warning).on_stderr());
     }
     if !created.inferred.is_empty() {
         eprintln!(
-            "tags: {} (inferred: {})",
-            created.tags.join(", "),
-            created.inferred.join(", ")
+            "{} {} (inferred: {})",
+            "tags:".role(Role::Muted).on_stderr(),
+            created.tags.join(", ").role(Role::Tag).on_stderr(),
+            created.inferred.join(", ").role(Role::Tag).on_stderr()
         );
     }
-    eprintln!("recorded {}", created.line);
-    println!("{}", created.id);
+    eprintln!(
+        "{} {}",
+        "recorded".role(Role::Success).on_stderr(),
+        created.line.on_stderr()
+    );
+    println!("{}", created.id.role(Role::Id));
     Ok(ExitCode::SUCCESS)
 }
 
@@ -606,19 +639,23 @@ async fn run_rm(dir: &Utf8Path, args: &RmArgs) -> Result<ExitCode, Error> {
     }
     let repo = open_repo(dir).await?;
     for removed in remove_entries(&repo, &args.ids, args.force).await? {
+        let verb = "removed".role(Role::Success);
         match &removed.line {
-            Some(line) => println!("removed {line}"),
-            None if removed.unparseable => println!("removed {} (unparseable)", removed.id),
-            None => println!("removed {}", removed.id),
+            Some(line) => println!("{verb} {line}"),
+            None if removed.unparseable => {
+                println!("{verb} {} (unparseable)", (&removed.id).role(Role::Id));
+            }
+            None => println!("{verb} {}", (&removed.id).role(Role::Id)),
         }
         if let Some(path) = &removed.staged {
-            println!("staged the deletion of {path}");
+            println!("staged the deletion of {}", path.role(Role::Path));
         }
         if !removed.dependents.is_empty() {
             eprintln!(
-                "warning: {} still lists {} in blocked_by; `backlog check` will report the dangling blocker until they are edited",
-                removed.dependents.join(", "),
-                removed.id
+                "{} {} still lists {} in blocked_by; `backlog check` will report the dangling blocker until they are edited",
+                "warning:".role(Role::Warning).on_stderr(),
+                removed.dependents.join(", ").role(Role::Id).on_stderr(),
+                (&removed.id).role(Role::Id).on_stderr()
             );
         }
         if !removed.kept.is_empty() {
@@ -639,9 +676,13 @@ fn report_outcomes(outcomes: &[Outcome], done: &str, already: &str) -> ExitCode 
     for outcome in outcomes {
         match &outcome.result {
             Ok(applied) if applied.transition == Transition::Applied => {
-                println!("{done} {}", applied.line);
+                println!("{} {}", done.role(Role::Success), applied.line);
             }
-            Ok(_) => println!("{} is already {already}", outcome.id),
+            Ok(_) => println!(
+                "{} is {}",
+                (&outcome.id).role(Role::Id),
+                format!("already {already}").role(Role::Muted)
+            ),
             Err(error) => {
                 failed = true;
                 crate::report::print(error);
@@ -683,19 +724,29 @@ async fn run_tag_rename(dir: &Utf8Path, args: &RenameTagArgs) -> Result<ExitCode
     let renamed = crate::tags::rename_tag(&repo, &args.old, &args.new).await?;
     match renamed.vocabulary {
         VocabularyChange::Renamed => println!(
-            "renamed {} to {} in the vocabulary",
-            renamed.old, renamed.new
+            "{} {} to {} in the vocabulary",
+            "renamed".role(Role::Success),
+            (&renamed.old).role(Role::Tag),
+            (&renamed.new).role(Role::Tag)
         ),
-        VocabularyChange::Added => println!("added {} to the vocabulary", renamed.new),
+        VocabularyChange::Added => println!(
+            "{} {} to the vocabulary",
+            "added".role(Role::Success),
+            (&renamed.new).role(Role::Tag)
+        ),
         VocabularyChange::Unchanged => {}
     }
     let mut failed = false;
     for outcome in &renamed.outcomes {
         match &outcome.result {
             Ok(retagged) if retagged.transition == Transition::Applied => {
-                println!("retagged {}", retagged.line);
+                println!("{} {}", "retagged".role(Role::Success), retagged.line);
             }
-            Ok(_) => println!("{} does not carry the tag", outcome.id),
+            Ok(_) => println!(
+                "{} {}",
+                (&outcome.id).role(Role::Id),
+                "does not carry the tag".role(Role::Muted)
+            ),
             Err(error) => {
                 failed = true;
                 crate::report::print(error);
@@ -771,9 +822,13 @@ async fn run_edit(dir: &Utf8Path, args: &EditArgs) -> Result<ExitCode, Error> {
         }
         let adopted = adopt_entry(&repo, &args.id).await?;
         for warning in &adopted.warnings {
-            eprintln!("warning: {warning}");
+            eprintln!("{} {warning}", "warning:".role(Role::Warning).on_stderr());
         }
-        println!("adopted {}", adopted.entry.id);
+        println!(
+            "{} {}",
+            "adopted".role(Role::Success),
+            (&adopted.entry.id).role(Role::Id)
+        );
         return Ok(ExitCode::SUCCESS);
     }
     let changes = Changes {
@@ -792,11 +847,12 @@ async fn run_edit(dir: &Utf8Path, args: &EditArgs) -> Result<ExitCode, Error> {
         eprintln!("{note}");
     }
     for warning in &edited.warnings {
-        eprintln!("warning: {warning}");
+        eprintln!("{} {warning}", "warning:".role(Role::Warning).on_stderr());
     }
     println!(
-        "edited {}",
-        entry_line(&edited.entry.id, edited.entry.priority, &edited.entry.note)
+        "{} {}",
+        "edited".role(Role::Success),
+        EntryLine::new(&edited.entry.id, edited.entry.priority, &edited.entry.note)
     );
     Ok(ExitCode::SUCCESS)
 }
@@ -809,6 +865,25 @@ fn print_findings(findings: &[Finding]) {
         };
         println!("{level}: {}: {}", finding.place, finding.message);
     }
+    print_summary(findings);
+}
+
+fn print_styled_findings(findings: &[Finding]) {
+    for finding in findings {
+        let level = match finding.level {
+            Level::Error => "error".role(Role::Error),
+            Level::Warning => "warning".role(Role::Warning),
+        };
+        println!(
+            "{level}: {}: {}",
+            (&finding.place).role(Role::Path),
+            finding.message
+        );
+    }
+    print_summary(findings);
+}
+
+fn print_summary(findings: &[Finding]) {
     let (errors, warnings) = counts(findings);
     println!("{errors} errors, {warnings} warnings");
 }
@@ -823,7 +898,7 @@ async fn run_check(dir: &Utf8Path, args: &CheckArgs) -> Result<ExitCode, Error> 
     if args.raw {
         print_json(&findings)?;
     } else {
-        print_findings(&findings);
+        print_styled_findings(&findings);
     }
     Ok(if counts(&findings).0 > 0 {
         ExitCode::FAILURE
@@ -835,7 +910,11 @@ async fn run_check(dir: &Utf8Path, args: &CheckArgs) -> Result<ExitCode, Error> 
 async fn run_gc_refs(dir: &Utf8Path, args: &DryArgs) -> Result<ExitCode, Error> {
     let repo = open_repo(dir).await?;
     let plan = plan_gc_refs(&repo).await?;
-    let verb = if args.dry { "would delete" } else { "deleted" };
+    let verb = if args.dry {
+        "would delete".role(Role::Muted)
+    } else {
+        "deleted".role(Role::Success)
+    };
     for orphan in &plan.orphans {
         let name = entry_ref(&orphan.id, &orphan.commit);
         if !args.dry {
@@ -857,17 +936,25 @@ async fn run_repair_refs(dir: &Utf8Path, args: &DryArgs) -> Result<ExitCode, Err
     let repo = open_repo(dir).await?;
     let results = repair_refs(&repo, args.dry).await?;
     let (created_verb, repointed_verb) = if args.dry {
-        ("would create", "would repoint")
+        (
+            "would create".role(Role::Muted),
+            "would repoint".role(Role::Muted),
+        )
     } else {
-        ("created", "repointed")
+        (
+            "created".role(Role::Success),
+            "repointed".role(Role::Success),
+        )
     };
     for r in &results {
         match r.status {
             RepairStatus::Created => println!("{created_verb} {}", entry_ref(&r.id, &r.commit)),
             RepairStatus::Repointed => println!("{repointed_verb} {}", entry_ref(&r.id, &r.commit)),
             RepairStatus::Unrepairable => println!(
-                "unrepairable: {} names commit {}, which is not in this clone",
-                r.id, r.commit
+                "{} {} names commit {}, which is not in this clone",
+                "unrepairable:".role(Role::Error),
+                (&r.id).role(Role::Id),
+                (&r.commit).role(Role::Sha)
             ),
             RepairStatus::Fine => {}
         }
@@ -892,11 +979,14 @@ async fn run_repin(dir: &Utf8Path, args: &RepinArgs) -> Result<ExitCode, Error> 
     let repo = open_repo(dir).await?;
     let reports = repin_entries(&repo, &args.ids, args.dry).await?;
     if reports.is_empty() {
-        println!("nothing to repin");
+        println!("{}", "nothing to repin".role(Role::Muted));
         return Ok(ExitCode::SUCCESS);
     }
     if reports.iter().all(RepinReport::is_not_yet) {
-        println!("nothing to repin yet: {HEAD_OFF_REMOTE}");
+        println!(
+            "{}",
+            format!("nothing to repin yet: {HEAD_OFF_REMOTE}").role(Role::Muted)
+        );
         return Ok(ExitCode::SUCCESS);
     }
     let mut failed = false;
@@ -909,7 +999,7 @@ async fn run_repin(dir: &Utf8Path, args: &RepinArgs) -> Result<ExitCode, Error> 
                 }
             }
             Err(error) => {
-                eprintln!("{}:", report.id);
+                eprintln!("{}:", (&report.id).role(Role::Id).on_stderr());
                 crate::report::print(error);
             }
         }

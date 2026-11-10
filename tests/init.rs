@@ -5,7 +5,7 @@ use std::process::Output;
 
 use backlog::config::{Config, Install};
 use backlog::error::Error;
-use backlog::init::{self, InitArgs, LinePrompter, Outcome, Style, claude, git_hook, skill};
+use backlog::init::{self, InitArgs, LinePrompter, Outcome, claude, git_hook, skill};
 use backlog::version::Version;
 use backlog::vocab::Vocabulary;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -51,7 +51,7 @@ fn yes() -> InitArgs {
 
 async fn run_init(root: &Utf8Path, args: &InitArgs) -> Result<init::Report, Error> {
     let mut prompter = LinePrompter::new(&b""[..], Vec::new(), false);
-    init::execute(root, args, Style::plain(), &mut prompter).await
+    init::execute(root, args, &mut prompter).await
 }
 
 #[cfg(unix)]
