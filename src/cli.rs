@@ -701,7 +701,6 @@ async fn run_hook_post() -> Result<ExitCode, Error> {
             Ok(findings
                 .into_iter()
                 .filter(|f| f.level == Level::Error)
-                .map(|f| format!("- {}: {}", f.place, f.message))
                 .collect())
         })
     })

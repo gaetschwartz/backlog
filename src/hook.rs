@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tracing::debug;
 
+use crate::check::Finding;
 use crate::dir::{self, backlog_dir};
-use crate::fingerprint::{Fingerprint, FingerprintError, backlog_fingerprint, sha256_hex};
+use crate::fingerprint::{Fingerprint, FingerprintError, backlog_fingerprint};
 use crate::guard::{classify_bash, is_entry_path, named_enum, real_path, scope_includes_entries};
 
 pub const DENY_REASON: &str = "backlog entries are sealed: change them only with `backlog create`, `backlog edit <id>`, `backlog resolve <id>`, `backlog reopen <id>` or `backlog rm <id>`; never edit an entry file directly and never recompute a seal";
@@ -389,7 +390,7 @@ pub fn run_pre(stdin_text: &str, env: &HookEnv) -> Result<Option<String>, HookEr
 
 pub fn run_post<F>(stdin_text: &str, env: &HookEnv, check: F) -> Result<Option<String>, HookError>
 where
-    F: FnOnce(&Utf8Path) -> Result<Vec<String>, BoxError>,
+    F: FnOnce(&Utf8Path) -> Result<Vec<Finding>, BoxError>,
 {
     let payload = parse_payload(stdin_text)?;
     Ok(hook_post(&payload, env, None, check)?.map(|message| post_output(&message)))
@@ -399,7 +400,7 @@ where
 struct SessionState {
     fingerprint: Fingerprint,
     #[serde(default)]
-    violations: String,
+    violations: Vec<Finding>,
 }
 
 fn sanitised_session(session: &str) -> String {
@@ -454,7 +455,7 @@ pub fn hook_post<F>(
     check: F,
 ) -> Result<Option<String>, HookError>
 where
-    F: FnOnce(&Utf8Path) -> Result<Vec<String>, BoxError>,
+    F: FnOnce(&Utf8Path) -> Result<Vec<Finding>, BoxError>,
 {
     let payload = Payload::new(payload)?;
     let dir = resolve_backlog_dir(payload.text(PayloadKey::Cwd), env);
@@ -487,30 +488,30 @@ where
     {
         return Ok(None);
     }
-    let mut lines = check(&dir).context(hook_oopsies::Check)?;
-    lines.sort_unstable();
-    let report = lines.join("\n");
-    let violations = if lines.is_empty() {
-        String::new()
-    } else {
-        sha256_hex(report.as_bytes())
-    };
+    let mut violations = check(&dir).context(hook_oopsies::Check)?;
+    violations.sort_unstable();
     fs::create_dir_all(state_dir).context(hook_oopsies::CreateStateDir { path: state_dir })?;
     if stored.is_none() {
         prune_state(state_dir);
     }
-    let known = stored.map(|state| state.violations).unwrap_or_default();
-    let encoded = serde_json::to_string(&SessionState {
+    let state = SessionState {
         fingerprint,
-        violations: violations.clone(),
-    })
-    .context(hook_oopsies::EncodeState)?;
+        violations,
+    };
+    let known = stored.map(|state| state.violations).unwrap_or_default();
+    let encoded = serde_json::to_string(&state).context(hook_oopsies::EncodeState)?;
     fs::write(&file, encoded).context(hook_oopsies::WriteState {
         path: file.as_path(),
     })?;
+    let violations = state.violations;
     if violations.is_empty() || violations == known {
         return Ok(None);
     }
+    let report = violations
+        .iter()
+        .map(|finding| format!("- {}: {}", finding.place, finding.message))
+        .collect::<Vec<_>>()
+        .join("\n");
     Ok(Some(format!(
         "The backlog check reports:\n{report}\n{POST_GUIDANCE}"
     )))

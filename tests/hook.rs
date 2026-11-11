@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, SystemTime};
 
+use backlog::check::{Finding, Level};
 use backlog::fingerprint::backlog_fingerprint;
 #[cfg(unix)]
 use backlog::hook::hook_backlog_dir;
@@ -482,7 +483,7 @@ impl Fixture {
         check: F,
     ) -> Result<Option<String>, backlog::hook::HookError>
     where
-        F: FnOnce(&Utf8Path) -> Result<Vec<String>, BoxError>,
+        F: FnOnce(&Utf8Path) -> Result<Vec<Finding>, BoxError>,
     {
         hook_post(
             &self.payload(session),
@@ -501,7 +502,11 @@ fn session() -> String {
     format!("session-{}", counter())
 }
 
-fn scan(dir: &Utf8Path) -> Result<Vec<String>, BoxError> {
+fn finding(place: &str, message: &str) -> Finding {
+    Finding::new(Level::Error, place, message)
+}
+
+fn scan(dir: &Utf8Path) -> Result<Vec<Finding>, BoxError> {
     let mut lines = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -510,18 +515,18 @@ fn scan(dir: &Utf8Path) -> Result<Vec<String>, BoxError> {
             continue;
         }
         if entry.metadata()?.file_type().is_symlink() {
-            lines.push(format!("- {name}: symlink"));
+            lines.push(finding(&name, "symlink"));
         } else if fs::read_to_string(entry.path())?.contains(TAMPERED) {
-            lines.push(format!("- {name}: seal: does not match"));
+            lines.push(finding(&name, "seal: does not match"));
         }
     }
     Ok(lines)
 }
 
-fn stored_violations(fixture: &Fixture, session: &str) -> String {
+fn stored_violations(fixture: &Fixture, session: &str) -> Value {
     let text = fs::read_to_string(fixture.state_file(session)).unwrap();
     let state: Value = serde_json::from_str(&text).unwrap();
-    state["violations"].as_str().unwrap().to_owned()
+    state["violations"].clone()
 }
 
 #[test]
@@ -536,7 +541,7 @@ fn the_first_call_is_a_baseline_check() {
     let state: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(state.as_object().unwrap().len(), 2);
     assert!(state["fingerprint"].is_string());
-    assert_eq!(state["violations"], "");
+    assert_eq!(state["violations"], json!([]));
 }
 
 #[test]
@@ -608,7 +613,7 @@ fn fixing_the_file_clears_the_state_and_a_new_break_is_reported_again() {
     assert!(fixture.post(&sid).is_some());
     fixture.restore(&id);
     assert_eq!(fixture.post(&sid), None);
-    assert_eq!(stored_violations(&fixture, &sid), "");
+    assert_eq!(stored_violations(&fixture, &sid), json!([]));
     fixture.tamper(&id);
     assert!(fixture.post(&sid).is_some());
 }
@@ -659,7 +664,7 @@ fn a_crashed_check_is_retried_on_the_next_call() {
     assert!(!fixture.state.join("crash.json").exists());
     assert!(!fixture.state.join(STATE_DIR_NAME).exists());
     let retried = fixture
-        .post_with("crash", |_| Ok(vec!["- x.toml: bad".to_owned()]))
+        .post_with("crash", |_| Ok(vec![finding("x.toml", "bad")]))
         .unwrap()
         .unwrap();
     assert!(retried.contains("x.toml: bad"));
@@ -681,7 +686,7 @@ fn an_explicit_state_directory_is_used_as_given() {
 fn lines_are_sorted_and_an_unchanged_violation_set_is_reported_once() {
     let fixture = Fixture::new();
     fixture.create(ORIGINAL);
-    let lines = || vec!["- b.toml: two".to_owned(), "- a.toml: one".to_owned()];
+    let lines = || vec![finding("b.toml", "two"), finding("a.toml", "one")];
     let advice = fixture
         .post_with("sorted", |_| Ok(lines()))
         .unwrap()
@@ -689,6 +694,33 @@ fn lines_are_sorted_and_an_unchanged_violation_set_is_reported_once() {
     assert!(advice.starts_with("The backlog check reports:\n- a.toml: one\n- b.toml: two\n"));
     fixture.create(ORIGINAL);
     assert_eq!(fixture.post_with("sorted", |_| Ok(lines())).unwrap(), None);
+}
+
+#[test]
+fn a_state_file_in_the_old_string_format_is_discarded_and_reported_again() {
+    let fixture = Fixture::new();
+    fixture.create(ORIGINAL);
+    fs::create_dir_all(&fixture.state).unwrap();
+    fs::write(
+        fixture.state.join("old.json"),
+        r#"{"fingerprint":"stale","violations":"3f2a"}"#,
+    )
+    .unwrap();
+    let advice = fixture
+        .post_with("old", |_| Ok(vec![finding("x.toml", "bad")]))
+        .unwrap()
+        .unwrap();
+    assert!(advice.starts_with(
+        "The backlog check reports:
+- x.toml: bad
+"
+    ));
+    let stored: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.state.join("old.json")).unwrap()).unwrap();
+    assert_eq!(
+        stored["violations"],
+        json!([{"level": "error", "where": "x.toml", "message": "bad"}])
+    );
 }
 
 #[test]
@@ -860,10 +892,10 @@ fn the_hook_reports_a_same_size_edit_that_keeps_the_mtime() {
     let id = fixture.create(ORIGINAL);
     assert_eq!(fixture.post(&sid), None);
     same_size_edit_keeping_mtime(&fixture.entry(&id));
-    let check = |dir: &Utf8Path| -> Result<Vec<String>, BoxError> {
+    let check = |dir: &Utf8Path| -> Result<Vec<Finding>, BoxError> {
         let text = fs::read_to_string(dir.join(format!("{id}.toml")))?;
         Ok(if text.contains("ORIGINAL") {
-            vec![format!("- {id}.toml: seal: does not match")]
+            vec![finding(&format!("{id}.toml"), "seal: does not match")]
         } else {
             Vec::new()
         })

@@ -4,7 +4,6 @@ use serde::Serialize;
 use super::change::{Change, FeaturePlan};
 use super::error::InitError;
 use super::files;
-use super::justfile::{self, Removal};
 use super::skill::{self, ManagedText, SkillPolicy};
 use super::{Feature, git_hook};
 use crate::config::Install;
@@ -17,7 +16,6 @@ pub enum FileStatus {
     Update,
     LeftUntouched,
     Create,
-    Remove,
 }
 
 #[derive(Clone, Debug)]
@@ -62,10 +60,7 @@ impl ManagedFile {
     }
 
     pub fn apply(&self) -> Result<(), Error> {
-        if matches!(
-            self.status,
-            FileStatus::Update | FileStatus::Create | FileStatus::Remove
-        ) {
+        if matches!(self.status, FileStatus::Update | FileStatus::Create) {
             self.plan
                 .apply()
                 .map_err(|source| Error::wrap("cannot refresh the managed file", source))?;
@@ -97,32 +92,6 @@ fn plan_skill_file(root: &Utf8Path, managed: ManagedText) -> Result<ManagedFile,
         )),
         Err(source) => Err(Error::wrap("cannot check the Claude Code skill", source)),
     }
-}
-
-/// The obsolete Justfile module, found by its files whatever the install record says.
-pub fn plan_justfile_removal(
-    root: &Utf8Path,
-    backlog_rel: &str,
-    any_module: bool,
-) -> Result<Option<ManagedFile>, Error> {
-    let removal = justfile::plan_removal(root, backlog_rel, any_module)
-        .map_err(|source| Error::wrap("cannot check the justfile module", source))?;
-    Ok(match removal {
-        Removal::Absent => None,
-        Removal::Foreign { module } => Some(ManagedFile::untouched(
-            Feature::Justfile,
-            shown(root, &module),
-            "obsolete, but edited by hand; delete it and its `mod backlog` line yourself"
-                .to_owned(),
-        )),
-        Removal::Remove { module, plan } => Some(ManagedFile {
-            feature: Feature::Justfile,
-            status: FileStatus::Remove,
-            path: module,
-            note: None,
-            plan,
-        }),
-    })
 }
 
 async fn plan_git_hook(root: &Utf8Path, backlog_rel: &str) -> Result<ManagedFile, Error> {
@@ -165,7 +134,6 @@ pub async fn plan(
             files.push(plan_skill_file(root, managed)?);
         }
     }
-    files.extend(plan_justfile_removal(root, backlog_rel, false)?);
     if install.git_hook {
         files.push(plan_git_hook(root, backlog_rel).await?);
     }

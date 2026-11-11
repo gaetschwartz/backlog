@@ -32,7 +32,7 @@ pub struct MigrateArgs {
     /// Print JSON
     #[arg(short = 'r', long)]
     pub raw: bool,
-    /// Leave the managed skill, rule, git hook and obsolete Justfile module alone
+    /// Leave the managed skill, rule and git hook alone
     #[arg(long)]
     pub no_files: bool,
     /// Also delete the vendored backlog-nu directory recorded by the old installer
@@ -137,9 +137,6 @@ fn print_files(files: &[ManagedFile]) {
             (FileStatus::Update, _) => println!("{label}: update {path}"),
             (FileStatus::Create, _) => {
                 println!("{label}: create {path} (missing; `backlog init` would create it)")
-            }
-            (FileStatus::Remove, _) => {
-                println!("{label}: remove {path} and its `mod backlog` line (obsolete)")
             }
             (FileStatus::LeftUntouched, note) => println!(
                 "{label}: left untouched {path} ({})",
@@ -263,7 +260,7 @@ async fn migrate_dir(
             file.apply()?;
             refreshed += usize::from(matches!(
                 file.status,
-                FileStatus::Update | FileStatus::Create | FileStatus::Remove
+                FileStatus::Update | FileStatus::Create
             ));
         }
     }

@@ -32,9 +32,6 @@ pub enum Change {
     RemoveLink {
         path: Utf8PathBuf,
     },
-    Remove {
-        path: Utf8PathBuf,
-    },
 }
 
 impl Change {
@@ -44,12 +41,6 @@ impl Change {
             contents,
             mode,
             replaces,
-        }
-    }
-
-    pub fn remove(path: &Utf8Path) -> Self {
-        Self::Remove {
-            path: path.to_owned(),
         }
     }
 
@@ -80,7 +71,6 @@ impl Change {
             } => format!("create {}", shown(path)),
             Self::Rename { from, to } => format!("move {} to {}", shown(from), shown(to)),
             Self::RemoveLink { path } => format!("remove the symlink {}", shown(path)),
-            Self::Remove { path } => format!("remove {}", shown(path)),
         }
     }
 
@@ -96,7 +86,6 @@ impl Change {
             }
             Self::Rename { from, to } => fs::rename(from, to).map_err(files::io_error(from)),
             Self::RemoveLink { path } => remove_link(path),
-            Self::Remove { path } => fs::remove_file(path).map_err(files::io_error(path)),
         }
     }
 }

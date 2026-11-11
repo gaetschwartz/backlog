@@ -69,8 +69,7 @@ backlog gc-refs [--dry]
 - `backlog self update`, `backlog init` and `backlog migrate` change the installation or the repository setup; run them
   only when the user asks. `migrate` is the only tool that re-seals entries on a schema upgrade: never recompute or
   hand-edit a seal, and never "fix" an old schema yourself. `migrate` also refreshes the managed skill, rule and git
-  hook, and removes the obsolete Justfile module (never a file that is not backlog's own); `check` warns when they are
-  out of date, and the user runs `migrate`.
+  hook (never a file that is not backlog's own); `check` warns when they are out of date, and the user runs `migrate`.
 
 ## What you may add
 

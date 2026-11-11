@@ -4,7 +4,7 @@ use std::io::ErrorKind;
 use camino::{Utf8Path, Utf8PathBuf};
 use oopsie::prelude::*;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use xxhash_rust::xxh3::Xxh3;
 
 use crate::dir::ENTRY_EXTENSION;
 
@@ -99,25 +99,9 @@ fn stamps(metadata: &Metadata) -> [i64; STAMP_COUNT] {
     ]
 }
 
-fn hex(bytes: &[u8]) -> String {
-    const NIBBLE_BITS: u32 = 4;
-    const HEX_RADIX: u32 = 16;
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        for nibble in [u32::from(*byte) >> NIBBLE_BITS, u32::from(*byte) & 0xf] {
-            out.extend(char::from_digit(nibble, HEX_RADIX));
-        }
-    }
-    out
-}
-
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
-}
-
 #[cfg(unix)]
 fn fold_content(
-    _hasher: &mut Sha256,
+    _hasher: &mut Xxh3,
     _path: &Utf8Path,
     _kind: EntryKind,
 ) -> Result<(), FingerprintError> {
@@ -126,7 +110,7 @@ fn fold_content(
 
 #[cfg(not(unix))]
 fn fold_content(
-    hasher: &mut Sha256,
+    hasher: &mut Xxh3,
     path: &Utf8Path,
     kind: EntryKind,
 ) -> Result<(), FingerprintError> {
@@ -173,15 +157,15 @@ pub fn backlog_fingerprint(dir: &Utf8Path) -> Result<Fingerprint, FingerprintErr
         });
     }
     stats.sort_unstable_by(|left, right| left.name.cmp(&right.name));
-    let mut hasher = Sha256::new();
+    let mut hasher = Xxh3::new();
     for stat in &stats {
         fold_content(&mut hasher, &dir.join(&stat.name), stat.kind)?;
         hasher.update(stat.name.as_bytes());
-        hasher.update([0, stat.kind.tag()]);
-        hasher.update(stat.size.to_le_bytes());
+        hasher.update(&[0, stat.kind.tag()]);
+        hasher.update(&stat.size.to_le_bytes());
         for stamp in stat.stamps {
-            hasher.update(stamp.to_le_bytes());
+            hasher.update(&stamp.to_le_bytes());
         }
     }
-    Ok(Fingerprint(hex(&hasher.finalize())))
+    Ok(Fingerprint(format!("{:032x}", hasher.digest128())))
 }

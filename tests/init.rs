@@ -5,7 +5,6 @@ use std::process::Output;
 
 use backlog::config::{Config, Install};
 use backlog::error::Error;
-use backlog::init::refresh::{self, FileStatus};
 use backlog::init::{self, InitArgs, LinePrompter, Outcome, Style, claude, git_hook, skill};
 use backlog::version::Version;
 use backlog::vocab::Vocabulary;
@@ -506,92 +505,6 @@ fn the_skill_refuses_a_foreign_file_and_replaces_a_legacy_symlink() {
         init::write_skill(root, true).expect("again"),
         Outcome::AlreadyUpToDate
     );
-}
-
-#[test]
-fn the_obsolete_justfile_module_is_removed_with_its_mod_line() {
-    let fixture = fixture();
-    let root = &fixture.root;
-    fs::create_dir_all(root.join("backlog")).expect("mkdir");
-    fs::write(
-        root.join("backlog/backlog.Justfile"),
-        include_str!("fixtures/backlog.Justfile"),
-    )
-    .expect("write module");
-    fs::write(
-        root.join("justfile"),
-        "mod docs \"docs/mod.just\"\nmod backlog 'backlog/backlog.Justfile'\n\ndefault:\n  just --list\n",
-    )
-    .expect("write justfile");
-    let file = refresh::plan_justfile_removal(root, "backlog", false)
-        .expect("plan")
-        .expect("found");
-    assert_eq!(
-        (file.status, file.path.as_str()),
-        (FileStatus::Remove, "backlog/backlog.Justfile")
-    );
-    file.apply().expect("apply");
-    assert!(!root.join("backlog/backlog.Justfile").exists());
-    assert_eq!(
-        read(&root.join("justfile")),
-        "mod docs \"docs/mod.just\"\n\ndefault:\n  just --list\n"
-    );
-    assert!(
-        refresh::plan_justfile_removal(root, "backlog", false)
-            .expect("again")
-            .is_none()
-    );
-}
-
-#[test]
-fn an_edited_module_is_left_alone_and_a_justfile_left_empty_is_deleted() {
-    let fixture = fixture();
-    let root = &fixture.root;
-    fs::create_dir_all(root.join("backlog")).expect("mkdir");
-    fs::write(
-        root.join("backlog/backlog.Justfile"),
-        "set quiet\nmine:\n  echo\n",
-    )
-    .expect("write");
-    fs::write(
-        root.join("Justfile"),
-        "mod backlog 'backlog/backlog.Justfile'\n",
-    )
-    .expect("write");
-    let file = refresh::plan_justfile_removal(root, "backlog", false)
-        .expect("plan")
-        .expect("found");
-    assert_eq!(file.status, FileStatus::LeftUntouched);
-
-    fs::remove_file(root.join("backlog/backlog.Justfile")).expect("rm");
-    refresh::plan_justfile_removal(root, "backlog", false)
-        .expect("plan")
-        .expect("found")
-        .apply()
-        .expect("apply");
-    assert!(!root.join("Justfile").exists());
-}
-
-#[test]
-fn a_vendored_module_line_is_removed_only_when_asked() {
-    let fixture = fixture();
-    let root = &fixture.root;
-    fs::write(
-        root.join("justfile"),
-        "mod backlog 'tools/backlog-nu/backlog.Justfile'\nset quiet\n",
-    )
-    .expect("write");
-    assert!(
-        refresh::plan_justfile_removal(root, "backlog", false)
-            .expect("plan")
-            .is_none()
-    );
-    refresh::plan_justfile_removal(root, "backlog", true)
-        .expect("plan")
-        .expect("found")
-        .apply()
-        .expect("apply");
-    assert_eq!(read(&root.join("justfile")), "set quiet\n");
 }
 
 #[test]

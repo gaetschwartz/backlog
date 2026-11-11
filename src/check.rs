@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use camino::Utf8Path;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::conc::{GIT_CONCURRENCY, map_concurrent};
 use crate::config::Config;
@@ -22,14 +22,14 @@ use crate::vocab::OutOfScope;
 
 const SYMLINK_MODE: &str = "120000";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
     Error,
     Warning,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Finding {
     pub level: Level,
     #[serde(rename = "where")]
@@ -298,12 +298,6 @@ async fn managed_file_findings(repo: &Repo, config: &Config) -> Vec<Finding> {
             let message = match file.status {
                 FileStatus::Update => {
                     format!("{} is out of date, run `backlog migrate`", file.path)
-                }
-                FileStatus::Remove => {
-                    format!(
-                        "{} is obsolete, run `backlog migrate` to remove it",
-                        file.path
-                    )
                 }
                 FileStatus::UpToDate | FileStatus::Create | FileStatus::LeftUntouched => {
                     return None;

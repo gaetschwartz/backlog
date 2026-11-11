@@ -61,8 +61,7 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
   `migrate` also refreshes the files `init` manages (skill, rule, git hook), for the features recorded `true` in
   `[install]`, from the same planners `init` uses (`src/init/refresh.rs` wraps `skill::plan_file` and `git_hook::plan`;
   there is no second copy of the managed text). A file counts as managed when `init` would overwrite it (the skill and
-  rule carry their marker, the hook its marker). The obsolete Justfile module is found by its files rather than the
-  record and removed only when its text hashes to one a release installed (`justfile::plan_removal`); anything else is reported
+  rule carry their marker, the hook its marker); anything else is reported
   `left_untouched` and never forced, without a non-zero exit. Data first, then files, written with `init`'s atomic writer;
   `--no-files` skips them. `claude_hook` is left to `init`: it merges into a user-owned JSON file with no managed marker.
   `check` shares the planners and warns (never errors) when a managed file would be updated, and stays silent when the
@@ -99,7 +98,7 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
   an add and is reported as such), `-w` makes whitespace-only edits count as unchanged, only committed history is
   considered (the working tree is ignored), and in merge-heavy history the removing commit is the first child found
   on the ancestry path, which may be a merge.
-- **Install record** in `.config.toml` under `[install]` (booleans: `git_hook`, `claude_hook`, `skill`). An obsolete `justfile` key still parses; `migrate` drops it.
+- **Install record** in `.config.toml` under `[install]` (booleans: `git_hook`, `claude_hook`, `skill`). An obsolete `justfile` key (from releases that shipped a Justfile module) still parses and is otherwise ignored, as are any leftover `backlog.Justfile` and `mod backlog` line.
 
 ## Module layout
 
@@ -153,7 +152,7 @@ default-on cargo feature `legacy-migrate` (it is the only user of the `nuon` and
 3. Converts legacy flat pin refs (`refs/backlog/<id>`) and recreates missing `refs/backlog/<id>/<commit>` refs.
 4. Rewires the repository through the `init` library functions: git hook (old marker replaced, chained hook renamed),
    `.claude/settings.json` (old `nu ... claude.nu` commands dropped, new `backlog hook` commands added), the skill
-   (old symlink replaced by the embedded file), and removes the `mod backlog` line naming the subtree; detection falls back to the artifacts
+   (old symlink replaced by the embedded file); a justfile `mod backlog` line is not touched; detection falls back to the artifacts
    when the config carries no install record. `--remove-vendored` deletes the subtree directory (recorded path, or the
    one named by the old `mod backlog` line) after checking it looks like backlog-nu.
 5. Prints a note when `.claude/settings.json` permission rules still name `just backlog`; it does not rewrite them.

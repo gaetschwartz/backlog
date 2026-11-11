@@ -2,7 +2,6 @@ use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::config::Install;
 use crate::error::Error;
-use crate::init::refresh::plan_justfile_removal;
 use crate::init::{
     Outcome, SkipReason, install_git_hook, merge_claude_hooks, write_install_record, write_skill,
 };
@@ -101,9 +100,6 @@ pub async fn report_plan(
             println!("would rewire the {label}");
         }
     }
-    if plan_justfile_removal(repo.root(), &repo.rel, true)?.is_some() {
-        println!("would remove the `mod backlog` line from the justfile");
-    }
     if remove_vendored {
         if let Some(path) = vendored_path(repo.root(), legacy) {
             println!("would remove the vendored directory {path}");
@@ -134,18 +130,6 @@ pub async fn apply(
     }
     if wiring.skill {
         println!("Claude Code skill: {}", describe(&write_skill(root, true)?));
-    }
-    match plan_justfile_removal(root, &repo.rel, true)? {
-        Some(file) if file.note.is_none() => {
-            file.apply()?;
-            println!("justfile module: removed");
-        }
-        Some(file) => println!(
-            "justfile module: left untouched {} ({})",
-            file.path,
-            file.note.as_deref().unwrap_or_default()
-        ),
-        None => {}
     }
     let install = Install {
         git_hook: wiring.git_hook,

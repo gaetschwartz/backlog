@@ -4,7 +4,6 @@ pub mod error;
 pub mod files;
 pub mod git_hook;
 pub mod json;
-pub mod justfile;
 pub mod prompt;
 pub mod record;
 pub mod refresh;
@@ -66,7 +65,6 @@ pub enum Feature {
     GitHook,
     ClaudeHook,
     Skill,
-    Justfile,
 }
 
 impl Feature {
@@ -76,7 +74,6 @@ impl Feature {
             Self::GitHook => "git hook",
             Self::ClaudeHook => "claude hook",
             Self::Skill => "skill",
-            Self::Justfile => "justfile",
         }
     }
 
@@ -86,7 +83,6 @@ impl Feature {
             Self::GitHook => "git_hook",
             Self::ClaudeHook => "claude_hook",
             Self::Skill => "skill",
-            Self::Justfile => "justfile",
         }
     }
 }
@@ -374,7 +370,7 @@ pub async fn execute(
         .map(|rel| rel.as_str().replace('\\', "/"))
         .unwrap_or_default();
     let disabled = || FeaturePlan::skipped(SkipReason::Disabled);
-    let mut plans = vec![
+    let plans = vec![
         (
             Feature::Config,
             record::plan(&dir, &install, Version::current(), tag_setup.as_ref())?,
@@ -410,15 +406,6 @@ pub async fn execute(
             },
         ),
     ];
-    if let Some(obsolete) = refresh::plan_justfile_removal(&root, &backlog_rel, false)? {
-        match obsolete.note {
-            Some(note) => notes.push(format!("{}: {note}", obsolete.path)),
-            None => plans.push((
-                Feature::Justfile,
-                obsolete.plan.with_detail("obsolete".to_owned()),
-            )),
-        }
-    }
 
     print_plan(style, &root, &plans, &notes);
     let outcomes = |plans: &[(Feature, FeaturePlan)]| -> Vec<(Feature, Outcome)> {
