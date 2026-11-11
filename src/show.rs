@@ -1,5 +1,6 @@
 use serde::Serialize;
 
+use crate::display::entry_line;
 use crate::entry::{EntryId, Location, entry_ref};
 use crate::error::Error;
 use crate::query::{date_time_part, entry_json, priority_label, tags_label};
@@ -296,6 +297,7 @@ impl Expanded {
         if !entry.seal_valid() {
             lines.push(SEAL_WARNING.to_owned());
         }
+        lines.push(entry_line(&entry.id, entry.priority, &entry.note));
         lines.push(format!(
             "{}  {}  {}  {}",
             entry.id,

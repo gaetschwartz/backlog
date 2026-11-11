@@ -81,6 +81,10 @@ fn repo() -> TempDir {
     repo_with(CONFIG)
 }
 
+fn line(id: &str, note: &str) -> String {
+    format!("`{id}` (P2) {note}")
+}
+
 fn create(dir: &Path, note: &str, location: &str) -> String {
     ok(
         dir,
@@ -168,12 +172,18 @@ fn a_tampered_entry_is_flagged_in_list_search_and_show() {
             "WARNING: this file was changed outside backlog (seal mismatch); the content below is unverified"
         )
     );
+    let line_of = |shown: &str| shown.lines().nth(1).map(str::to_owned);
+    assert_eq!(line_of(&shown), Some(format!("`{bad}` (P1) bad note")));
     let clean = ok(dir.path(), &["show", &good]);
+    assert_eq!(
+        clean.lines().next().map(str::to_owned),
+        Some(line(&good, "good note"))
+    );
     assert_eq!(
         clean
             .lines()
-            .next()
-            .and_then(|line| line.split("  ").next()),
+            .nth(1)
+            .and_then(|header| header.split("  ").next()),
         Some(good.as_str())
     );
     assert_eq!(
@@ -342,7 +352,8 @@ fn the_documented_recipe_resolves_every_conflict() {
     assert_eq!(
         ok(path, &["rm", &c.removed_there]),
         format!(
-            "removed {id}\nstaged the deletion of backlog/{id}.toml\n",
+            "removed {}\nstaged the deletion of backlog/{id}.toml\n",
+            line(&c.removed_there, "gamma here"),
             id = c.removed_there
         )
     );
@@ -365,12 +376,15 @@ fn the_documented_recipe_resolves_every_conflict() {
 fn rm_clears_the_unmerged_index_entries_of_a_removed_and_edited_entry_in_both_directions() {
     let c = conflicted();
     let path = c.dir.path();
-    for id in [&c.removed_here, &c.removed_there] {
+    for (id, note) in [
+        (&c.removed_here, "beta there"),
+        (&c.removed_there, "gamma here"),
+    ] {
         let out = ok(path, &["rm", id]);
         assert_eq!(
             out.lines().take(2).collect::<Vec<_>>(),
             [
-                format!("removed {id}"),
+                format!("removed {}", line(id, note)),
                 format!("staged the deletion of backlog/{id}.toml")
             ]
         );
@@ -402,7 +416,10 @@ fn rm_of_an_entry_without_a_conflict_stages_nothing() {
     let path = dir.path();
     let id = create(path, "alpha", "src/a.rs:3");
     commit_all(path, "entry");
-    assert_eq!(ok(path, &["rm", &id]), format!("removed {id}\n"));
+    assert_eq!(
+        ok(path, &["rm", &id]),
+        format!("removed {}\n", line(&id, "alpha"))
+    );
     assert_eq!(
         git(path, &["status", "--porcelain"]),
         format!("D backlog/{id}.toml")

@@ -60,7 +60,7 @@ backlog gc-refs [--dry]
 - A note or query that starts with a dash goes after a double dash: `backlog create --tags ui --priority 2 -- "- note" README.md`.
   `search` joins several words: `backlog search lock timeout`.
 - **Ids** may be given in any case and as a unique prefix of at least 3 characters (`backlog show a1b`); output uses the canonical id.
-- `create` prints the new id. At least one location is required. A location is `path[:start[-end]]`; `./x`, backslashes,
+- `create` prints the new id on stdout and `recorded <line>` on stderr. At least one location is required. A location is `path[:start[-end]]`; `./x`, backslashes,
   absolute paths inside the repository and paths relative to the current directory all work, and the stored form is
   repository-relative (`location: <stored>` on stderr when it was rewritten). `create` refuses a missing path and a range
   past the end of the file at `HEAD`.
@@ -151,5 +151,8 @@ it never blocks a command, and the command line keeps working.
 | `location: ...` | A cited path or range no longer resolves at the pinned commit. Fix it with `backlog edit <id> <location>...`, or `resolve` / `rm` the entry if it is obsolete. |
 | a pre-commit rejection | `backlog check --staged` repeats it. Undo a wrong staged deletion or a hand edit with `git restore --staged --worktree <file>`; unstage all backlog changes with `git restore --staged backlog`. Then redo the change through the command line. |
 
-`backlog resolve` prints `resolved <id>`; `backlog rm` prints `removed <id>`, and a notice when other branches still pin the entry. After a successful `rm` the
+Every command that reports an entry names it with one canonical line, `` `<id>` (P<priority>) <summary> ``: `create` prints
+`recorded <line>` on stderr (stdout stays the bare id), `edit`, `resolve`, `reopen` and `rm` print `edited|resolved|reopened|removed <line>`,
+and `show` starts with it. Quote those lines when you mention an entry, and end a report that created, resolved, edited or removed
+entries with them; do not format your own. `backlog rm` also prints a notice when other branches still pin the entry. After a successful `rm` the
 entry is gone; do not repeat it. A resolved entry stays on disk and its pin refs are kept.

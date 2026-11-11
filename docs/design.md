@@ -12,6 +12,12 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
   because it needed the Nushell crate stack (nu-protocol, nu-parser, nu-engine: a large share of the build time and of the
   binary) to read a 10-field record. The NUON reader survives only in `src/migrate/legacy.rs` behind the default-on cargo
   feature `legacy-migrate`.
+- **One entry line.** `display::entry_line(id, priority, note)` is the only place that renders `` `<id>` (P<priority>) <summary> ``
+  (summary: first non-empty line of the note, whitespace collapsed, at most 72 characters, `…` when cut). Humans and
+  agents read it from `create` (`recorded <line>` on stderr; stdout stays the bare id for scripts), from `edit`, `resolve`,
+  `reopen`, `rm` and `tags rename` (`<verb> <line>` on stdout), from the first line of `show` (after a seal `WARNING`), and
+  from the `line` field of `list -r`, `search -r` and `show -r`. The `list`/`search` table is a different layout and is
+  untouched. `rules/backlog.md` tells agents to quote these lines instead of formatting their own.
 - **Raw output is JSON** (`-r`): `list -r`, `search -r`, `show -r`, `check -r` print JSON on stdout. It is the format every
   tool can read (`jq`, `nu from json`, scripts).
 - **Seal**: lowercase hex SHA-256 of the compact JSON of the entry without `seal`, fields in a fixed order
@@ -199,7 +205,7 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
 reporter prints the cause chain and `help` lines), `entry` (ids, commits, locations), `schema` (`v1` frozen, `v2` latest: entry type, validation, seal, read-verify-upgrade), `vocab` (tag vocabulary, normalisation), `scope` (glob matcher compiled from the vocabulary: inference, `out_of_scope`, `--glob`), `tags` (the `tags` command), `store` (read/write entries,
 atomic writes), `git` (tokio subprocess wrapper) + `batch` (persistent `git cat-file --batch` processes behind it), `repo` (git root + backlog dir relative path), `lock`, `conc`
 (bounded concurrency), `refs` (pin ref maintenance: gc, repair, unpin), `resolve` (location resolution at a commit),
-`check`, `ops` (create, rm), `edit` (edit, adopt), `lifecycle` (resolve, reopen), `deps` (blockers, dependents, cycles), `query` (filters, sort, time parsing, list rendering), `show`, `locate` (`blame`, `hunk`, `range`, `changes` parsers and the pure range resolution),
+`check`, `display` (the entry line), `ops` (create, rm), `edit` (edit, adopt), `lifecycle` (resolve, reopen), `deps` (blockers, dependents, cycles), `query` (filters, sort, time parsing, list rendering), `show`, `locate` (`blame`, `hunk`, `range`, `changes` parsers and the pure range resolution),
 `guard` (`backlogs`, `powershell`) + `hook` + `fingerprint` (Claude Code hooks), `init` (repository setup; `pointer`, `stamp`, `refresh`, `skill`, `git_hook`, `claude`), `selfcmd` (`self install|update`) + `net` (the HTTP client and GitHub release requests it uses),
 `migrate` (`backlog migrate`: config chain, entry upgrade; `legacy` and `nuon` behind `legacy-migrate` for NUON repositories), `cli` (clap), `report` (error rendering), `main`.
 
@@ -302,7 +308,7 @@ default-on cargo feature `legacy-migrate` (it is the only user of the `nuon` and
 
 ## Deliberate differences from the Nushell tool
 
-- Wording: messages say `backlog ...` instead of `just backlog ...`; `edit` prints `edited <id>` instead of
+- Wording: messages say `backlog ...` instead of `just backlog ...`; `edit` prints `edited <line>` instead of
   `<id> schema <n>`; `adopt` prints `adopted <id>`; parse errors come from the TOML parser.
 - `-r` is JSON; `added` is UTC RFC 3339; location `start`/`end` keys are omitted when null.
 - Dates in the text output use the correct UTC offset of each instant. Nushell's `date to-timezone local` applies the

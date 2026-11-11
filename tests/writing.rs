@@ -88,6 +88,14 @@ fn make(dir: &Path, extra: &[&str], note: &str, locations: &[&str]) -> Output {
     run(dir, &args)
 }
 
+fn line(id: &str, note: &str) -> String {
+    format!("`{id}` (P2) {note}")
+}
+
+fn recorded(out: &Output, note: &str) -> String {
+    format!("recorded {}\n", line(stdout(out).trim(), note))
+}
+
 fn create(dir: &Path, note: &str, locations: &[&str]) -> String {
     let out = make(dir, &[], note, locations);
     assert!(out.status.success(), "{}", stderr(&out));
@@ -143,7 +151,10 @@ fn a_range_below_inserted_lines_maps_to_head() {
     let out = make(dir.path(), &[], "n", &["src/big.rs:5-6"]);
     assert_eq!(
         stderr(&out),
-        "location: src/big.rs:5-6 (lines 3-4 at HEAD)\n"
+        format!(
+            "location: src/big.rs:5-6 (lines 3-4 at HEAD)\n{}",
+            recorded(&out, "n")
+        )
     );
     let id = stdout(&out).trim().to_owned();
     assert_eq!(
@@ -157,7 +168,13 @@ fn a_single_line_maps_to_head_and_says_so() {
     let dir = repo();
     std::fs::write(dir.path().join("src/big.rs"), format!("new1\n{BIG}")).expect("write");
     let out = make(dir.path(), &[], "n", &["src/big.rs:4"]);
-    assert_eq!(stderr(&out), "location: src/big.rs:4 (line 3 at HEAD)\n");
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "location: src/big.rs:4 (line 3 at HEAD)\n{}",
+            recorded(&out, "n")
+        )
+    );
     let id = stdout(&out).trim().to_owned();
     assert_eq!(
         locations_of(dir.path(), &id),
@@ -174,7 +191,7 @@ fn a_range_above_the_changes_is_stored_as_cited_without_a_note() {
     )
     .expect("write");
     let out = make(dir.path(), &[], "n", &["src/big.rs:2-3"]);
-    assert_eq!(stderr(&out), "");
+    assert_eq!(stderr(&out), recorded(&out, "n"));
     let id = stdout(&out).trim().to_owned();
     assert_eq!(
         locations_of(dir.path(), &id),
@@ -189,7 +206,10 @@ fn a_range_after_a_deletion_shifts_down_to_head() {
     let out = make(dir.path(), &[], "n", &["src/big.rs:3-4"]);
     assert_eq!(
         stderr(&out),
-        "location: src/big.rs:3-4 (lines 5-6 at HEAD)\n"
+        format!(
+            "location: src/big.rs:3-4 (lines 5-6 at HEAD)\n{}",
+            recorded(&out, "n")
+        )
     );
     let id = stdout(&out).trim().to_owned();
     assert_eq!(
@@ -251,7 +271,7 @@ fn a_bare_path_on_a_dirty_file_is_accepted_unchanged() {
     let dir = repo();
     std::fs::write(dir.path().join("src/big.rs"), format!("new\n{BIG}")).expect("write");
     let out = make(dir.path(), &[], "n", &["src/big.rs"]);
-    assert_eq!(stderr(&out), "");
+    assert_eq!(stderr(&out), recorded(&out, "n"));
     let id = stdout(&out).trim().to_owned();
     assert_eq!(locations_of(dir.path(), &id), vec![whole("src/big.rs")]);
 }
@@ -262,7 +282,13 @@ fn staged_changes_map_like_working_tree_ones() {
     std::fs::write(dir.path().join("src/big.rs"), format!("new\n{BIG}")).expect("write");
     git(dir.path(), &["add", "src/big.rs"]);
     let out = make(dir.path(), &[], "n", &["src/big.rs:2"]);
-    assert_eq!(stderr(&out), "location: src/big.rs:2 (line 1 at HEAD)\n");
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "location: src/big.rs:2 (line 1 at HEAD)\n{}",
+            recorded(&out, "n")
+        )
+    );
 }
 
 #[test]
@@ -303,7 +329,7 @@ fn a_file_deleted_in_the_working_tree_keeps_its_bare_path_and_refuses_lines() {
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(stderr(&out), uncommitted("src/big.rs:2"));
     let out = make(dir.path(), &[], "n", &["src/big.rs"]);
-    assert_eq!(stderr(&out), "");
+    assert_eq!(stderr(&out), recorded(&out, "n"));
     assert!(out.status.success());
 }
 
@@ -313,7 +339,7 @@ fn edit_maps_dirty_locations_and_reports_them() {
     let id = create(dir.path(), "n", &["src/a.rs:1"]);
     std::fs::write(dir.path().join("src/big.rs"), format!("new1\nnew2\n{BIG}")).expect("write");
     let out = run(dir.path(), &["edit", &id, "src/big.rs:5-6"]);
-    assert_eq!(stdout(&out), format!("edited {id}\n"));
+    assert_eq!(stdout(&out), format!("edited {}\n", line(&id, "n")));
     assert_eq!(
         stderr(&out),
         "location: src/big.rs:5-6 (lines 3-4 at HEAD)\n"
@@ -404,7 +430,10 @@ fn allow_duplicate_creates_the_second_entry() {
     assert_ne!(first, second);
     assert_eq!(
         stderr(&out),
-        format!("note: open entries already cite src/a.rs:1-2: {first} (P2) same\n")
+        format!(
+            "note: open entries already cite src/a.rs:1-2: {first} (P2) same\n{}",
+            recorded(&out, "same")
+        )
     );
 }
 
@@ -431,11 +460,23 @@ fn an_overlapping_open_entry_with_another_note_is_reported() {
     assert!(out.status.success());
     assert_eq!(
         stderr(&out),
-        format!("note: open entries already cite src/a.rs:1-2: {first} (P2) first note\n")
+        format!(
+            "note: open entries already cite src/a.rs:1-2: {first} (P2) first note\n{}",
+            recorded(&out, "second note")
+        )
     );
+    let second = stdout(&out).trim().to_owned();
     let out = make(dir.path(), &[], "third note", &["src/a.rs"]);
     assert!(out.status.success());
-    assert_eq!(stderr(&out).lines().count(), 2);
+    let expected = vec![
+        format!("note: open entries already cite src/a.rs:1-2: {first} (P2) first note"),
+        format!("note: open entries already cite src/a.rs:2-3: {second} (P2) second note"),
+    ];
+    let err = stderr(&out);
+    let mut lines: Vec<&str> = err.lines().collect();
+    assert_eq!(lines.pop(), Some(recorded(&out, "third note").trim_end()));
+    lines.sort_unstable();
+    assert_eq!(lines, expected);
 }
 
 #[test]
@@ -447,7 +488,7 @@ fn disjoint_ranges_resolved_entries_and_other_files_do_not_trigger_the_note() {
     create(dir.path(), "lower", &["src/a.rs:3"]);
     let out = make(dir.path(), &[], "new", &["src/a.rs:1-2"]);
     assert!(out.status.success());
-    assert_eq!(stderr(&out), "");
+    assert_eq!(stderr(&out), recorded(&out, "new"));
 }
 
 #[test]
@@ -459,8 +500,9 @@ fn the_overlap_note_shows_the_whole_file_citation_and_cuts_the_note() {
     assert_eq!(
         stderr(&out),
         format!(
-            "note: open entries already cite src/a.rs: {id} (P2) {}\n",
-            "x".repeat(60)
+            "note: open entries already cite src/a.rs: {id} (P2) {}\n{}",
+            "x".repeat(60),
+            recorded(&out, "other")
         )
     );
 }
@@ -482,6 +524,7 @@ fn at_most_three_overlapping_entries_are_listed() {
         .map(|(id, note)| format!("note: open entries already cite src/a.rs:1-2: {id} (P2) {note}"))
         .collect();
     expected.push("note: and 2 more".to_owned());
+    expected.push(recorded(&out, "newest").trim_end().to_owned());
     assert_eq!(stderr(&out), format!("{}\n", expected.join("\n")));
 }
 
@@ -527,7 +570,7 @@ fn rm_force_on_a_valid_entry_is_a_plain_rm() {
     let dir = repo();
     let id = create(dir.path(), "n", &["src/a.rs:1"]);
     let out = run(dir.path(), &["rm", "--force", &id]);
-    assert_eq!(stdout(&out), format!("removed {id}\n"));
+    assert_eq!(stdout(&out), format!("removed {}\n", line(&id, "n")));
     assert_eq!(stderr(&out), "");
     assert_eq!(entry_files(dir.path()), Vec::<String>::new());
 }
@@ -608,7 +651,22 @@ fn tags_rename_rewrites_the_vocabulary_and_every_entry_keeping_comments() {
         stdout(&out),
         format!(
             "renamed ui to frontend in the vocabulary\nretagged {}\nretagged {}\n",
-            renamed[0], renamed[1]
+            line(
+                &renamed[0],
+                if renamed[0] == open {
+                    "open"
+                } else {
+                    "resolved"
+                }
+            ),
+            line(
+                &renamed[1],
+                if renamed[1] == open {
+                    "open"
+                } else {
+                    "resolved"
+                }
+            )
         )
     );
     assert_eq!(stderr(&out), "");
@@ -630,7 +688,10 @@ fn tags_rename_keeps_a_table_vocabulary_in_place() {
     let out = run(dir.path(), &["tags", "rename", "ui", "web"]);
     assert_eq!(
         stdout(&out),
-        format!("renamed ui to web in the vocabulary\nretagged {id}\n")
+        format!(
+            "renamed ui to web in the vocabulary\nretagged {}\n",
+            line(&id, "n")
+        )
     );
     assert_eq!(
         config_text(dir.path()),
@@ -653,7 +714,7 @@ fn tags_rename_merges_into_an_entry_that_already_has_the_new_tag() {
     let dir = repo_with("schema = 2\n");
     let both = tagged(dir.path(), "both", "old,new");
     let out = run(dir.path(), &["tags", "rename", "old", "new"]);
-    assert_eq!(stdout(&out), format!("retagged {both}\n"));
+    assert_eq!(stdout(&out), format!("retagged {}\n", line(&both, "both")));
     assert_eq!(tags_of(dir.path(), &both), strings(&["new"]));
 }
 
@@ -663,7 +724,7 @@ fn tags_rename_with_free_tags_only_touches_entries() {
     let id = tagged(dir.path(), "n", "alpha");
     let before = config_text(dir.path());
     let out = run(dir.path(), &["tags", "rename", "alpha", "beta"]);
-    assert_eq!(stdout(&out), format!("retagged {id}\n"));
+    assert_eq!(stdout(&out), format!("retagged {}\n", line(&id, "n")));
     assert_eq!(config_text(dir.path()), before);
     assert_eq!(tags_of(dir.path(), &id), strings(&["beta"]));
 }
@@ -687,7 +748,7 @@ fn tags_rename_of_a_retired_tag_adds_the_new_one_to_the_closed_vocabulary() {
     let out = run(dir.path(), &["tags", "rename", "ui", "web"]);
     assert_eq!(
         stdout(&out),
-        format!("added web to the vocabulary\nretagged {id}\n")
+        format!("added web to the vocabulary\nretagged {}\n", line(&id, "n"))
     );
     assert_eq!(stderr(&out), "");
     assert_eq!(
@@ -713,7 +774,10 @@ fn adding_to_a_multiline_vocabulary_keeps_its_comments_and_layout() {
     let out = run(dir.path(), &["tags", "rename", "ui", "frontend"]);
     assert_eq!(
         stdout(&out),
-        format!("added frontend to the vocabulary\nretagged {id}\n")
+        format!(
+            "added frontend to the vocabulary\nretagged {}\n",
+            line(&id, "n")
+        )
     );
     assert_eq!(
         config_text(dir.path()),
@@ -735,7 +799,7 @@ fn adding_to_a_table_vocabulary_appends_an_empty_table() {
     let out = run(dir.path(), &["tags", "rename", "ui", "web"]);
     assert_eq!(
         stdout(&out),
-        format!("added web to the vocabulary\nretagged {id}\n")
+        format!("added web to the vocabulary\nretagged {}\n", line(&id, "n"))
     );
     assert_eq!(
         config_text(dir.path()),
@@ -752,7 +816,7 @@ fn adding_to_an_inline_vocabulary_appends_an_empty_description() {
     let out = run(dir.path(), &["tags", "rename", "ui", "web"]);
     assert_eq!(
         stdout(&out),
-        format!("added web to the vocabulary\nretagged {id}\n")
+        format!("added web to the vocabulary\nretagged {}\n", line(&id, "n"))
     );
     assert_eq!(
         config_text(dir.path()),
@@ -811,7 +875,10 @@ fn tags_rename_reports_an_entry_that_fails_and_still_renames_the_rest() {
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         stdout(&out),
-        format!("renamed ui to frontend in the vocabulary\nretagged {good}\n")
+        format!(
+            "renamed ui to frontend in the vocabulary\nretagged {}\n",
+            line(&good, "good")
+        )
     );
     assert_eq!(
         stderr(&out),

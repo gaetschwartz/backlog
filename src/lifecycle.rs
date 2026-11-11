@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::display::entry_line;
 use crate::error::Error;
 use crate::ids;
 use crate::lock::with_entry_lock;
@@ -14,9 +15,23 @@ pub enum Transition {
     Unchanged,
 }
 
+pub struct Done {
+    pub transition: Transition,
+    pub line: String,
+}
+
+impl Done {
+    fn new(transition: Transition, entry: &Entry) -> Self {
+        Self {
+            transition,
+            line: entry_line(&entry.id, entry.priority, &entry.note),
+        }
+    }
+}
+
 pub struct Outcome {
     pub id: String,
-    pub result: Result<Transition, Error>,
+    pub result: Result<Done, Error>,
 }
 
 async fn load_sealed(repo: &Repo, id: &str) -> Result<Entry, Error> {
@@ -41,10 +56,10 @@ async fn refuse_invalid(repo: &Repo, entry: &Entry) -> Result<(), Error> {
     }
 }
 
-async fn resolve_locked(repo: &Repo, id: &str, note: Option<&str>) -> Result<Transition, Error> {
+async fn resolve_locked(repo: &Repo, id: &str, note: Option<&str>) -> Result<Done, Error> {
     let mut entry = load_sealed(repo, id).await?;
     if entry.resolution.is_some() {
-        return Ok(Transition::Unchanged);
+        return Ok(Done::new(Transition::Unchanged, &entry));
     }
     let commit = repo.git.head_sha().await?;
     entry.resolution = Some(Resolution {
@@ -54,24 +69,24 @@ async fn resolve_locked(repo: &Repo, id: &str, note: Option<&str>) -> Result<Tra
     });
     refuse_invalid(repo, &entry).await?;
     write_entry(&repo.dir, &entry).await?;
-    Ok(Transition::Applied)
+    Ok(Done::new(Transition::Applied, &entry))
 }
 
-async fn reopen_locked(repo: &Repo, id: &str) -> Result<Transition, Error> {
+async fn reopen_locked(repo: &Repo, id: &str) -> Result<Done, Error> {
     let mut entry = load_sealed(repo, id).await?;
     if entry.resolution.is_none() {
-        return Ok(Transition::Unchanged);
+        return Ok(Done::new(Transition::Unchanged, &entry));
     }
     entry.resolution = None;
     refuse_invalid(repo, &entry).await?;
     write_entry(&repo.dir, &entry).await?;
-    Ok(Transition::Applied)
+    Ok(Done::new(Transition::Applied, &entry))
 }
 
-async fn retag_locked(repo: &Repo, id: &str, old: &str, new: &str) -> Result<Transition, Error> {
+async fn retag_locked(repo: &Repo, id: &str, old: &str, new: &str) -> Result<Done, Error> {
     let mut entry = load_sealed(repo, id).await?;
     if !entry.tags.iter().any(|tag| tag == old) {
-        return Ok(Transition::Unchanged);
+        return Ok(Done::new(Transition::Unchanged, &entry));
     }
     let renamed: Vec<String> = entry
         .tags
@@ -90,7 +105,7 @@ async fn retag_locked(repo: &Repo, id: &str, old: &str, new: &str) -> Result<Tra
     })?;
     refuse_invalid(repo, &entry).await?;
     write_entry(&repo.dir, &entry).await?;
-    Ok(Transition::Applied)
+    Ok(Done::new(Transition::Applied, &entry))
 }
 
 pub async fn retag_entries(repo: &Repo, ids: &[String], old: &str, new: &str) -> Vec<Outcome> {

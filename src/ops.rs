@@ -5,6 +5,7 @@ use jiff::Timestamp;
 
 use crate::config::Config;
 use crate::deps::dependents_of;
+use crate::display::entry_line;
 use crate::duplicates::{find_duplicate, overlap_notes};
 use crate::entry::{CommitSha, EntryId, Location};
 use crate::error::Error;
@@ -17,7 +18,9 @@ use crate::repo::Repo;
 use crate::resolve::map_to_head;
 use crate::schema::{Entry, LATEST, peek_schema};
 use crate::scope::Scope;
-use crate::store::{entry_ids_on_disk, entry_path, new_id, parse_entry, read_all, write_entry};
+use crate::store::{
+    entry_ids_on_disk, entry_path, find_entry, new_id, parse_entry, read_all, write_entry,
+};
 use crate::vocab::{OutOfScope, normalize_tags};
 
 pub struct NewEntry<'a> {
@@ -33,6 +36,7 @@ pub struct NewEntry<'a> {
 
 pub struct Created {
     pub id: EntryId,
+    pub line: String,
     pub rewritten: Vec<Location>,
     pub notes: Vec<String>,
     pub tags: Vec<String>,
@@ -163,6 +167,7 @@ pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<Created, Er
     .await?;
     pin.announce();
     Ok(Created {
+        line: entry_line(&id, new.priority, new.note),
         id,
         rewritten: resolved.rewritten,
         notes,
@@ -177,6 +182,7 @@ pub struct Removed {
     pub kept: Vec<String>,
     pub dependents: Vec<String>,
     pub unparseable: bool,
+    pub line: Option<String>,
     pub staged: Option<String>,
 }
 
@@ -245,15 +251,22 @@ pub async fn remove_entries(
             .iter()
             .map(ToString::to_string)
             .collect();
-        let (kept, condition, staged) = with_entry_lock(repo, id, async {
+        let (kept, condition, line, staged) = with_entry_lock(repo, id, async {
             let condition = verify_removable(repo, id, force).await?;
+            let line = match condition {
+                Condition::Usable => {
+                    let entry = find_entry(&repo.dir, id).await?;
+                    Some(entry_line(&entry.id, entry.priority, &entry.note))
+                }
+                Condition::Unparseable => None,
+            };
             let kept = unpin_unheld(repo, id).await?;
             let path = entry_path(&repo.dir, id)?;
             tokio::fs::remove_file(&path)
                 .await
                 .map_err(|source| Error::Io { path, source })?;
             let staged = crate::conflict::stage_deletion(repo, id).await?;
-            Ok((kept, condition, staged))
+            Ok((kept, condition, line, staged))
         })
         .await?;
         removed.push(Removed {
@@ -261,6 +274,7 @@ pub async fn remove_entries(
             kept,
             dependents,
             unparseable: condition == Condition::Unparseable,
+            line,
             staged,
         });
     }

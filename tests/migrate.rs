@@ -373,7 +373,10 @@ fn reopen_works_on_an_entry_whose_tag_left_the_vocabulary() {
         "schema = 2\ntags = [\"ingest\"]\n",
     )
     .expect("write");
-    assert_eq!(ok(f.path(), &["reopen", &id]), format!("reopened {id}\n"));
+    assert_eq!(
+        ok(f.path(), &["reopen", &id]),
+        format!("reopened `{id}` (P2) note\n")
+    );
     assert_eq!(
         ok(f.path(), &["check"]),
         format!(

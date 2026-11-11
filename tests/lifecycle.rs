@@ -75,6 +75,10 @@ fn create(dir: &Path, note: &str, extra: &[&str]) -> String {
     ok(dir, &args).trim().to_owned()
 }
 
+fn line(id: &str, note: &str) -> String {
+    format!("`{id}` (P2) {note}")
+}
+
 fn force_blocked_by(dir: &Path, id: &str, blockers: &[&str]) {
     let path = dir.join(format!("backlog/{id}.toml"));
     let mut entry = parse_entry(&std::fs::read_to_string(&path).expect("read")).expect("parse");
@@ -132,7 +136,7 @@ fn resolve_and_reopen_round_trip() {
 
     assert_eq!(
         ok(dir.path(), &["resolve", &id, "--note", "fixed it"]),
-        format!("resolved {id}\n")
+        format!("resolved {}\n", line(&id, "first"))
     );
     let shown = json(dir.path(), &["show", &id, "-r"]);
     assert_eq!(shown["status"], "resolved");
@@ -143,7 +147,10 @@ fn resolve_and_reopen_round_trip() {
     assert_eq!(ok(dir.path(), &["check"]), CLEAN);
     assert_eq!(pin_refs(dir.path()), refs);
 
-    assert_eq!(ok(dir.path(), &["reopen", &id]), format!("reopened {id}\n"));
+    assert_eq!(
+        ok(dir.path(), &["reopen", &id]),
+        format!("reopened {}\n", line(&id, "first"))
+    );
     let listed = json(dir.path(), &["list", "-r"]);
     assert_eq!(listed[0]["status"], "open");
     for key in ["resolved", "resolved_at_commit", "resolution"] {
@@ -180,7 +187,7 @@ fn resolving_twice_is_a_notice_and_changes_nothing() {
     assert_eq!(std::fs::read(&file).expect("read"), before);
     assert_eq!(
         ok(dir.path(), &["reopen", &id, &id]),
-        format!("reopened {id}\n{id} is already open\n")
+        format!("reopened {}\n{id} is already open\n", line(&id, "first"))
     );
 }
 
@@ -206,7 +213,7 @@ fn several_ids_report_each_failure_and_still_apply_the_rest() {
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        format!("resolved {a}\nresolved {b}\n")
+        format!("resolved {}\nresolved {}\n", line(&a, "a"), line(&b, "b"))
     );
     assert_eq!(
         stderr(&out).lines().next(),
@@ -440,7 +447,7 @@ fn rm_warns_about_dependents_and_still_removes() {
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        format!("removed {blocker}\n")
+        format!("removed {}\n", line(&blocker, "blocker"))
     );
     let warning = stderr(&out);
     assert!(warning.starts_with(&format!(

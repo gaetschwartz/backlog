@@ -80,6 +80,10 @@ fn repo() -> TempDir {
     repo_with("schema = 2\ntags_required = 1\ntags = [\"ingest\", \"ui\"]\n")
 }
 
+fn line(id: &str, priority: u8, note: &str) -> String {
+    format!("`{id}` (P{priority}) {note}")
+}
+
 fn create(dir: &Path, note: &str) -> String {
     ok(
         dir,
@@ -211,27 +215,27 @@ fn prefixes_and_case_resolve_once_to_the_canonical_id() {
     let upper = id.to_uppercase();
     assert_eq!(
         ok(dir.path(), &["resolve", &upper[..4]]),
-        format!("resolved {id}\n")
+        format!("resolved {}\n", line(&id, 2, "first"))
     );
     assert_eq!(
         ok(dir.path(), &["reopen", &upper]),
-        format!("reopened {id}\n")
+        format!("reopened {}\n", line(&id, 2, "first"))
     );
     assert_eq!(
         ok(dir.path(), &["edit", &upper[..3], "--priority", "4"]),
-        format!("edited {id}\n")
+        format!("edited {}\n", line(&id, 4, "first"))
     );
     let other = create(dir.path(), "second");
     assert_eq!(
         ok(dir.path(), &["edit", &other, "--blocked-by", &upper[..5]]),
-        format!("edited {other}\n")
+        format!("edited {}\n", line(&other, 2, "second"))
     );
     let shown: serde_json::Value =
         serde_json::from_str(&ok(dir.path(), &["show", &other, "-r"])).expect("json");
     assert_eq!(shown["blocked_by"], serde_json::json!([id]));
     assert_eq!(
         ok(dir.path(), &["rm", &other.to_uppercase()]),
-        format!("removed {other}\n")
+        format!("removed {}\n", line(&other, 2, "second"))
     );
     let head = git(dir.path(), &["rev-parse", "HEAD"]);
     assert_eq!(pin_refs(dir.path()), format!("refs/backlog/{id}/{head}"));
@@ -339,11 +343,14 @@ fn locations_are_normalised_and_the_rewrite_is_reported() {
         ],
     );
     assert!(out.status.success(), "{}", stderr(&out));
+    let id = stdout(&out).trim().to_owned();
     assert_eq!(
         stderr(&out),
-        "location: src/a.rs:1\nlocation: src/sub/m.rs\nlocation: src/a.rs:2-3\n"
+        format!(
+            "location: src/a.rs:1\nlocation: src/sub/m.rs\nlocation: src/a.rs:2-3\nrecorded {}\n",
+            line(&id, 2, "note")
+        )
     );
-    let id = stdout(&out).trim().to_owned();
     let entry = parse_entry(&entry_text(dir.path(), &id)).expect("parse");
     let paths: Vec<String> = entry.locations.iter().map(Location::display).collect();
     assert_eq!(
@@ -362,8 +369,11 @@ fn absolute_and_cwd_relative_paths_are_accepted() {
         &["create", "--tags", "ingest", "--priority", "2", "n", &spec],
     );
     assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(stderr(&out), "location: src/a.rs:2\n");
     let first = stdout(&out).trim().to_owned();
+    assert_eq!(
+        stderr(&out),
+        format!("location: src/a.rs:2\nrecorded {}\n", line(&first, 2, "n"))
+    );
     let out = run(
         &dir.path().join("src/sub"),
         &[
@@ -378,10 +388,12 @@ fn absolute_and_cwd_relative_paths_are_accepted() {
         ],
     );
     assert!(out.status.success(), "{}", stderr(&out));
+    let second = stdout(&out).trim().to_owned();
     assert_eq!(
         stderr(&out),
         format!(
-            "location: src/sub/m.rs:1\nlocation: src/a.rs\nnote: open entries already cite src/a.rs:2: {first} (P2) n\n"
+            "location: src/sub/m.rs:1\nlocation: src/a.rs\nnote: open entries already cite src/a.rs:2: {first} (P2) n\nrecorded {}\n",
+            line(&second, 2, "n")
         )
     );
 }
@@ -537,21 +549,24 @@ fn a_tag_that_left_the_vocabulary_is_a_warning_and_changes_still_work() {
     );
     assert_eq!(
         ok(dir.path(), &["edit", &id, "--priority", "3"]),
-        format!("edited {id}\n")
+        format!("edited {}\n", line(&id, 3, "n"))
     );
     assert_eq!(
         ok(dir.path(), &["edit", &id, "--note", "again"]),
-        format!("edited {id}\n")
+        format!("edited {}\n", line(&id, 3, "again"))
     );
     assert_eq!(
         ok(dir.path(), &["edit", &id, "--tags", "ui"]),
-        format!("edited {id}\n")
+        format!("edited {}\n", line(&id, 3, "again"))
     );
     assert_eq!(
         ok(dir.path(), &["resolve", &id]),
-        format!("resolved {id}\n")
+        format!("resolved {}\n", line(&id, 3, "again"))
     );
-    assert_eq!(ok(dir.path(), &["reopen", &id]), format!("reopened {id}\n"));
+    assert_eq!(
+        ok(dir.path(), &["reopen", &id]),
+        format!("reopened {}\n", line(&id, 3, "again"))
+    );
     let out = run(dir.path(), &["edit", &id, "--tags", "ui,ghost"]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(

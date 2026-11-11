@@ -63,6 +63,13 @@ A note or query that starts with a dash goes after a double dash: `backlog creat
   that touch uncommitted text are refused (`these lines are uncommitted; commit first, cite the bare path, or cite
   unchanged lines`). A file that is new or untracked is refused (`is not committed yet`), even as a bare path. On a
   tracked file the bare path always works.
+- **The entry line.** Every command that reports one entry names it the same way, `` `<id>` (P<priority>) <summary> ``: the
+  backtick-quoted canonical id, the priority, and the first non-empty line of the note with whitespace collapsed and cut
+  to 72 characters (`…` when cut). `create` still prints only the bare id on stdout (`id=$(backlog create ...)`) and
+  prints `recorded <line>` on stderr. `edit`, `resolve`, `reopen`, `rm` and `tags rename` print `<verb> <line>` on stdout:
+  ``resolved `a1b2c3` (P2) fingerprint ignores same-size edits that keep the mtime``. `show` starts with the line (after
+  the seal `WARNING` when there is one). `list` and `search` keep their table rows, and their `-r` rows (like `show -r`)
+  carry the same text as `line`. Agents quote these lines in their reports.
 - **Duplicates.** `create` refuses a note that matches (after trimming) an open entry citing exactly the same locations,
   and names it (`already recorded as <id> (P<n>); nothing created`); `--allow-duplicate` creates it anyway. Open entries
   whose locations merely overlap the new ones are listed as `note: open entries already cite ...` lines on stderr (at
@@ -94,7 +101,7 @@ A note or query that starts with a dash goes after a double dash: `backlog creat
   an unresolved merge conflict: ...; run backlog check`). Messages that count entries say `1 entry` in the singular.
 - **`resolve`** marks entries resolved: it sets `status = "resolved"`, `resolved` (now), `resolved_at_commit` (`HEAD`) and,
   with `--note`, `resolution`, then re-seals and rewrites the file on the latest schema under the per-entry lock. Pin refs
-  are kept. Several ids are processed in turn and each outcome is printed (`resolved <id>`, `<id> is already resolved` for a
+  are kept. Several ids are processed in turn and each outcome is printed (`resolved <line>`, `<id> is already resolved` for a
   no-op that rewrites nothing, or an error on stderr); the exit status is non-zero if any id failed, and the others are
   still applied. An entry that is invalid under the current config (too few tags, a malformed field) is refused with its problems
   instead of being sealed as is; fix it with `backlog edit`. A tag that has since left the closed vocabulary does not make
@@ -103,9 +110,9 @@ A note or query that starts with a dash goes after a double dash: `backlog creat
   added, by `create --tags` or `edit --tags`. **`reopen`** clears the resolution and sets the entry back to open.
   **`rm`** is for entries recorded by mistake: it warns on stderr when other entries still list the removed id in
   `blocked_by` (they then show a dangling blocker error in `check`) and removes it anyway. It refuses a file that does not
-  parse and points at `rm --force ID`, which deletes it (`removed <id> (unparseable)`). On an entry in a removed-on-one-side merge conflict, `rm` also stages the deletion (`staged the deletion of <path>`).
+  parse and points at `rm --force ID`, which deletes it (`removed <id> (unparseable)`; a parseable entry prints `removed <line>`). On an entry in a removed-on-one-side merge conflict, `rm` also stages the deletion (`staged the deletion of <path>`).
 - **`tags rename OLD NEW`** renames a tag in the vocabulary (comments and layout of `.config.toml` are kept) and on every
-  entry that carries it, re-sealing each (`retagged <id>`). When a closed vocabulary exists and `OLD` is no longer in it
+  entry that carries it, re-sealing each (`retagged <line>`). When a closed vocabulary exists and `OLD` is no longer in it
   (it was already removed from the config), `NEW` is appended to the vocabulary instead (`added NEW to the vocabulary`,
   printed before the retag lines). It refuses a `NEW` already in the vocabulary, and an `OLD` that is neither in the
   vocabulary nor on any entry.
@@ -118,7 +125,7 @@ A note or query that starts with a dash goes after a double dash: `backlog creat
   (default 3 each, clamped to the file), read from the pinned commit. It reports how many commits the pin is behind
   `HEAD` (`1 commit behind HEAD`, or `not an ancestor of HEAD` after a history rewrite) and whether each file changed
   since. When neither the pin ref nor `added_at_commit` exists in the clone, the lines shown are the ones at `HEAD`, and a
-  notice says so and points at `backlog repin`. An entry that fails its seal starts with a `WARNING` line. `show -r`
+  notice says so and points at `backlog repin`. The entry line comes first; an entry that fails its seal starts with a `WARNING` line, then the entry line. `show -r`
   prints the record with expanded `lines` (`n`, `text`, `cited`) and the `ref` that was used. A resolved entry also
   prints `resolved: <time> in <sha>` and `resolution:` lines, and every entry its `blocks:` line. The sha is the commit
   that introduced the resolved status into the entry file (`(not committed yet)` before that; `resolved_in_commit` in
@@ -338,7 +345,7 @@ belong to a branch, so an id can have several refs, one per commit that some bra
 - `rm` deletes the file and, of the id's refs, only those that no other branch or worktree still names: a ref survives
   while some other local branch tip, or the HEAD of another worktree (a detached one included), has
   `<backlog dir>/<id>.toml` naming that commit. The current checkout does not count, since it stops tracking the file once
-  the removal is committed. It prints `removed <id>` per entry and, when refs were kept, which ones and why; commit the
+  the removal is committed. It prints `removed <line>` per entry and, when refs were kept, which ones and why; commit the
   deletion, and `gc-refs` drops the refs once nothing names them.
 - `resolve` and `reopen` leave the refs alone: a resolved entry keeps its pin.
 - `show` reads from `refs/backlog/<id>/<added_at_commit>`, else `added_at_commit`, else `HEAD` with a prominent notice.
@@ -783,7 +790,7 @@ this binary, comparing parsed outputs, rendered text, exit codes and git refs. 5
 | `BACKLOG_PATH`, upward discovery | 4 | identical |
 
 The Claude guard row measured the guard of that release; the guard has since been rewritten (see "Claude Code hooks").
-Deliberate differences: messages say `backlog` instead of `just backlog`; `edit` prints `edited <id>`; `-r` is JSON;
+Deliberate differences: messages say `backlog` instead of `just backlog`; `edit` prints `edited <line>`; `-r` is JSON;
 the dates in `list`/`show` use each instant's real UTC offset (Nushell applies today's offset, so 23 of the 196 entries
 list one day earlier there); a note is truncated at a character boundary. See `docs/design.md`.
 

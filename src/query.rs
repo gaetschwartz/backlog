@@ -5,6 +5,7 @@ use jiff::{SignedDuration, Timestamp, civil, tz::TimeZone};
 use regex::Regex;
 
 use crate::deps::{has_open_blocker, resolved_ids};
+use crate::display::entry_line;
 use crate::entry::{EntryId, PRIORITY_MAX, PRIORITY_MIN};
 use crate::error::Error;
 use crate::schema::Entry;
@@ -435,6 +436,10 @@ pub fn entry_json(entry: &Entry) -> Result<serde_json::Value, Error> {
         object.insert(
             "seal_ok".to_owned(),
             serde_json::Value::Bool(entry.seal_valid()),
+        );
+        object.insert(
+            "line".to_owned(),
+            serde_json::Value::String(entry_line(&entry.id, entry.priority, &entry.note)),
         );
     }
     Ok(value)

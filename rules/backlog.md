@@ -19,5 +19,5 @@ backlog command in a session.
   work is merged.
 - **Never create, edit, move or delete a file in the backlog directory yourself;** every change goes through `backlog`.
   `edit --adopt` and `migrate` are the user's to run.
-- **Mention an entry as** `` `<id>` (P<priority>) <one-line summary of its note> ``, and end a report that created,
-  resolved or edited entries with the list of them in that form.
+- **Mention an entry by quoting the line `backlog` printed for it** (`recorded ...`, `resolved ...`, the first line of
+  `show`); never write your own. End a report that created, resolved, edited or removed entries with those lines.

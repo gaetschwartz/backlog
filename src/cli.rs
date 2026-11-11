@@ -8,6 +8,7 @@ use crate::config::Config;
 use crate::conflict::{self, Refusal};
 use crate::deps::blocks;
 use crate::dir::{self, ENV_PATH};
+use crate::display::entry_line;
 use crate::edit::{Changes, adopt_entry, edit_entry};
 use crate::entry::{Location, entry_ref};
 use crate::error::Error;
@@ -594,6 +595,7 @@ async fn run_create(dir: &Utf8Path, args: &CreateArgs) -> Result<ExitCode, Error
             created.inferred.join(", ")
         );
     }
+    eprintln!("recorded {}", created.line);
     println!("{}", created.id);
     Ok(ExitCode::SUCCESS)
 }
@@ -604,10 +606,10 @@ async fn run_rm(dir: &Utf8Path, args: &RmArgs) -> Result<ExitCode, Error> {
     }
     let repo = open_repo(dir).await?;
     for removed in remove_entries(&repo, &args.ids, args.force).await? {
-        if removed.unparseable {
-            println!("removed {} (unparseable)", removed.id);
-        } else {
-            println!("removed {}", removed.id);
+        match &removed.line {
+            Some(line) => println!("removed {line}"),
+            None if removed.unparseable => println!("removed {} (unparseable)", removed.id),
+            None => println!("removed {}", removed.id),
         }
         if let Some(path) = &removed.staged {
             println!("staged the deletion of {path}");
@@ -636,8 +638,10 @@ fn report_outcomes(outcomes: &[Outcome], done: &str, already: &str) -> ExitCode 
     let mut failed = false;
     for outcome in outcomes {
         match &outcome.result {
-            Ok(Transition::Applied) => println!("{done} {}", outcome.id),
-            Ok(Transition::Unchanged) => println!("{} is already {already}", outcome.id),
+            Ok(applied) if applied.transition == Transition::Applied => {
+                println!("{done} {}", applied.line);
+            }
+            Ok(_) => println!("{} is already {already}", outcome.id),
             Err(error) => {
                 failed = true;
                 crate::report::print(error);
@@ -688,8 +692,10 @@ async fn run_tag_rename(dir: &Utf8Path, args: &RenameTagArgs) -> Result<ExitCode
     let mut failed = false;
     for outcome in &renamed.outcomes {
         match &outcome.result {
-            Ok(Transition::Applied) => println!("retagged {}", outcome.id),
-            Ok(Transition::Unchanged) => println!("{} does not carry the tag", outcome.id),
+            Ok(retagged) if retagged.transition == Transition::Applied => {
+                println!("retagged {}", retagged.line);
+            }
+            Ok(_) => println!("{} does not carry the tag", outcome.id),
             Err(error) => {
                 failed = true;
                 crate::report::print(error);
@@ -788,7 +794,10 @@ async fn run_edit(dir: &Utf8Path, args: &EditArgs) -> Result<ExitCode, Error> {
     for warning in &edited.warnings {
         eprintln!("warning: {warning}");
     }
-    println!("edited {}", edited.entry.id);
+    println!(
+        "edited {}",
+        entry_line(&edited.entry.id, edited.entry.priority, &edited.entry.note)
+    );
     Ok(ExitCode::SUCCESS)
 }
 

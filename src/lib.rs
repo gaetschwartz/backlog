@@ -6,6 +6,7 @@ pub mod config;
 pub mod conflict;
 pub mod deps;
 pub mod dir;
+pub mod display;
 pub mod duplicates;
 pub mod edit;
 pub mod entry;

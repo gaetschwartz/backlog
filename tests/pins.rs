@@ -144,6 +144,10 @@ fn create(dir: &Path, locations: &[&str]) -> (String, Output) {
     (stdout(&out).trim().to_owned(), out)
 }
 
+fn line(id: &str) -> String {
+    format!("`{id}` (P2) note")
+}
+
 fn pinned_commit(dir: &Path, id: &str) -> String {
     let text = std::fs::read_to_string(dir.join(format!("backlog/{id}.toml"))).expect("read");
     text.lines()
@@ -194,7 +198,7 @@ fn squashed() -> Squashed {
 fn a_solo_repository_pins_head_silently_and_never_warns_about_remotes() {
     let dir = solo();
     let (id, created) = create(dir.path(), &["src/a.rs:1-2"]);
-    assert_eq!(stderr(&created), "");
+    assert_eq!(stderr(&created), format!("recorded {}\n", line(&id)));
     assert_eq!(pinned_commit(dir.path(), &id), head(dir.path()));
     assert_eq!(ok(dir.path(), &["check"]), CLEAN);
     assert_eq!(ok(dir.path(), &["repin"]), "nothing to repin\n");
@@ -205,7 +209,7 @@ fn a_pin_on_a_remote_branch_stays_head_without_a_note() {
     let world = world();
     let author = world.author();
     let (id, created) = create(&author, &["src/a.rs:1-2"]);
-    assert_eq!(stderr(&created), "");
+    assert_eq!(stderr(&created), format!("recorded {}\n", line(&id)));
     assert_eq!(pinned_commit(&author, &id), head(&author));
     assert_eq!(ok(&author, &["check"]), CLEAN);
 }
@@ -219,7 +223,7 @@ fn an_unpublished_head_pins_the_merge_base_when_the_cited_files_are_identical() 
     write(&author, "src/b.rs", &format!("{}more\n", numbered(10)));
     commit_all(&author, "feature work");
     let (id, created) = create(&author, &["src/a.rs:1-2"]);
-    assert_eq!(stderr(&created), "");
+    assert_eq!(stderr(&created), format!("recorded {}\n", line(&id)));
     assert_eq!(pinned_commit(&author, &id), base);
     assert_eq!(ok(&author, &["check"]), CLEAN);
 }
@@ -236,8 +240,9 @@ fn an_unpublished_head_with_changed_cited_files_is_pinned_with_a_note() {
     assert_eq!(
         stderr(&created),
         format!(
-            "note: pinned to {}, which is not on any remote branch; run backlog repin after it is merged\n",
-            short(&tip)
+            "note: pinned to {}, which is not on any remote branch; run backlog repin after it is merged\nrecorded {}\n",
+            short(&tip),
+            line(&id)
         )
     );
     assert_eq!(pinned_commit(&author, &id), tip);
@@ -303,7 +308,7 @@ fn editing_locations_uses_the_same_pin_chooser() {
     write(&author, "src/a.rs", &format!("{}more\n", numbered(10)));
     let tip = commit_all(&author, "feature work");
     let out = run(&author, &["edit", &id, "src/a.rs:3"]);
-    assert_eq!(stdout(&out), format!("edited {id}\n"));
+    assert_eq!(stdout(&out), format!("edited {}\n", line(&id)));
     assert_eq!(
         stderr(&out),
         format!(
@@ -440,7 +445,7 @@ fn a_squash_merged_pin_is_guided_in_a_fresh_clone() {
     );
 
     let edited = run(&clone, &["edit", id, "src/a.rs:1-2"]);
-    assert_eq!(stdout(&edited), format!("edited {id}\n"));
+    assert_eq!(stdout(&edited), format!("edited {}\n", line(id)));
     assert_eq!(stderr(&edited), "");
     assert_eq!(pinned_commit(&clone, id), squashed.squash);
     assert_eq!(ok(&clone, &["check"]), CLEAN);

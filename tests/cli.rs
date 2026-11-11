@@ -92,7 +92,10 @@ fn create_list_show_edit_rm_round_trip() {
     );
     assert!(ok(dir.path(), &["list"]).contains("P1"));
     assert!(ok(dir.path(), &["check"]).ends_with("0 errors, 0 warnings\n"));
-    assert!(ok(dir.path(), &["rm", &id]).starts_with(&format!("removed {id}")));
+    assert_eq!(
+        ok(dir.path(), &["rm", &id]),
+        format!("removed `{id}` (P1) changed\n")
+    );
     assert_eq!(ok(dir.path(), &["list"]), "");
 }
 
