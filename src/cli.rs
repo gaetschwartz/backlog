@@ -22,7 +22,7 @@ use crate::query::{
     render_list, report_seal_failures, resolve_time, seal_failures,
 };
 use crate::refs::{RepairStatus, plan_gc_refs, reject_legacy_refs, repair_refs};
-use crate::repin::{off_remote_summary, repin_entries};
+use crate::repin::{HEAD_OFF_REMOTE, RepinReport, repin_entries};
 use crate::repo::Repo;
 use crate::schema::Entry;
 use crate::scope::{PathMatcher, Scope};
@@ -866,7 +866,9 @@ async fn run_repair_refs(dir: &Utf8Path, args: &DryArgs) -> Result<ExitCode, Err
         count(RepairStatus::Fine),
     );
     if unrepairable > 0 {
-        println!("{unrepairable} unrepairable: the commits are not in this clone; backlog repin");
+        println!(
+            "{unrepairable} unrepairable: the commits are not in this clone; fix each with backlog edit <id> <locations> (backlog repin prints the command)"
+        );
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -876,6 +878,10 @@ async fn run_repin(dir: &Utf8Path, args: &RepinArgs) -> Result<ExitCode, Error> 
     let reports = repin_entries(&repo, &args.ids, args.dry).await?;
     if reports.is_empty() {
         println!("nothing to repin");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if reports.iter().all(RepinReport::is_not_yet) {
+        println!("nothing to repin yet: {HEAD_OFF_REMOTE}");
         return Ok(ExitCode::SUCCESS);
     }
     let mut failed = false;
@@ -892,9 +898,6 @@ async fn run_repin(dir: &Utf8Path, args: &RepinArgs) -> Result<ExitCode, Error> 
                 crate::report::print(error);
             }
         }
-    }
-    for note in off_remote_summary(&reports) {
-        eprintln!("{note}");
     }
     Ok(if failed {
         ExitCode::FAILURE

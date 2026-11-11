@@ -110,6 +110,8 @@ pub enum Skip {
     AlreadyPublished,
 }
 
+pub const HEAD_OFF_REMOTE: &str = "HEAD is not on a remote branch; push or merge first";
+
 #[derive(Debug)]
 pub enum Manual {
     MissingCommit { commit: String },
@@ -123,9 +125,9 @@ pub enum RepinOutcome {
         from: String,
         to: String,
         moved: Vec<(Location, Location)>,
-        off_remote: bool,
     },
     AlreadyThere,
+    NotYet,
     Skipped(Skip),
     Manual {
         locations: Vec<Location>,
@@ -139,6 +141,10 @@ pub struct RepinReport {
 }
 
 impl RepinReport {
+    pub fn is_not_yet(&self) -> bool {
+        matches!(self.result, Ok(RepinOutcome::NotYet))
+    }
+
     pub fn needs_attention(&self) -> bool {
         matches!(self.result, Err(_) | Ok(RepinOutcome::Manual { .. }))
     }
@@ -147,9 +153,7 @@ impl RepinReport {
         let id = &self.id;
         let outcome = self.result.as_ref().ok()?;
         Some(match outcome {
-            RepinOutcome::Repinned {
-                from, to, moved, ..
-            } => {
+            RepinOutcome::Repinned { from, to, moved } => {
                 let verb = if dry { "would repin" } else { "repinned" };
                 let mut line = format!("{verb} {id} {} -> {}", short(from), short(to));
                 for (old, new) in moved {
@@ -158,6 +162,7 @@ impl RepinReport {
                 line
             }
             RepinOutcome::AlreadyThere => format!("{id}: already pinned there"),
+            RepinOutcome::NotYet => format!("{id}: not repinned yet: {HEAD_OFF_REMOTE}"),
             RepinOutcome::Skipped(Skip::Resolved) => format!("{id}: skipped, it is resolved"),
             RepinOutcome::Skipped(Skip::NoLocations) => {
                 format!("{id}: skipped, it has no locations")
@@ -280,6 +285,9 @@ async fn repin_locked(
         }
         PinStanding::Settled | PinStanding::OffRemote => {}
     }
+    if choose_pin(repo, &entry.locations).await?.off_remote {
+        return Ok(RepinOutcome::NotYet);
+    }
     let translation = locate_entry(repo, &entry).await?;
     let unmoved: Vec<String> = translation
         .locations
@@ -296,6 +304,9 @@ async fn repin_locked(
         .map(|t| t.new.clone().unwrap_or_else(|| t.old.clone()))
         .collect();
     let pin = choose_pin(repo, &locations).await?;
+    if pin.off_remote {
+        return Ok(RepinOutcome::NotYet);
+    }
     let mut problems = Vec::new();
     for location in &locations {
         problems.extend(resolve_location(&repo.git, &pin.sha, short(&pin.sha), location).await?);
@@ -317,7 +328,6 @@ async fn repin_locked(
         from: commit.to_owned(),
         to: pin.sha.clone(),
         moved,
-        off_remote: pin.off_remote,
     };
     if !dry {
         write_repinned(repo, &entry, locations, &pin).await?;
@@ -346,20 +356,4 @@ async fn write_repinned(
     pin_ref(repo, sealed.id.as_str(), &pin.sha).await?;
     write_entry(&repo.dir, &sealed).await?;
     Ok(())
-}
-
-pub fn off_remote_summary(reports: &[RepinReport]) -> Vec<String> {
-    let mut shas: Vec<&str> = Vec::new();
-    for report in reports {
-        if let Ok(RepinOutcome::Repinned {
-            to,
-            off_remote: true,
-            ..
-        }) = &report.result
-            && !shas.contains(&to.as_str())
-        {
-            shas.push(to);
-        }
-    }
-    shas.into_iter().map(off_remote_note).collect()
 }

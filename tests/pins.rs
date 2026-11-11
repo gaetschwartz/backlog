@@ -241,12 +241,57 @@ fn an_unpublished_head_with_changed_cited_files_is_pinned_with_a_note() {
         )
     );
     assert_eq!(pinned_commit(&author, &id), tip);
+    assert_eq!(ok(&author, &["check"]), CLEAN);
+}
+
+const NOT_YET: &str = "nothing to repin yet: HEAD is not on a remote branch; push or merge first\n";
+
+fn entry_text(dir: &Path, id: &str) -> String {
+    std::fs::read_to_string(dir.join(format!("backlog/{id}.toml"))).expect("read")
+}
+
+#[test]
+fn repin_on_an_unpushed_branch_changes_nothing_until_head_is_on_a_remote_branch() {
+    let world = world();
+    let author = world.author();
+    git(&author, &["checkout", "-q", "-b", "work2"]);
+    write(&author, "src/a.rs", &format!("{}more\n", numbered(10)));
+    commit_all(&author, "feature work");
+    let (id, _) = create(&author, &["src/a.rs:1-2"]);
+    let pinned = pinned_commit(&author, &id);
+    commit_all(&author, "feature entry");
+    let before = entry_text(&author, &id);
+    assert_eq!(ok(&author, &["check"]), CLEAN);
+
+    for args in [
+        vec!["repin"],
+        vec!["repin", "--dry"],
+        vec!["repin", id.as_str()],
+    ] {
+        let out = run(&author, &args);
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(stdout(&out), NOT_YET);
+        assert_eq!(stderr(&out), "");
+        assert_eq!(entry_text(&author, &id), before);
+        assert_eq!(git(&author, &["status", "--porcelain"]), "");
+    }
+    assert_eq!(pinned_commit(&author, &id), pinned);
+
+    git(&author, &["checkout", "-q", "main"]);
+    git(&author, &["merge", "-q", "--squash", "work2"]);
+    let squash = commit_all(&author, "squash");
+    git(&author, &["push", "-q", "origin", "main"]);
     assert_eq!(
         ok(&author, &["check"]),
         format!(
             "warning: pins: 1 entry is pinned to a commit that is on no remote branch; run backlog repin: {id}\n0 errors, 1 warnings\n"
         )
     );
+    assert_eq!(
+        ok(&author, &["repin"]),
+        format!("repinned {id} {} -> {}\n", short(&pinned), short(&squash))
+    );
+    assert_eq!(ok(&author, &["check"]), CLEAN);
 }
 
 #[test]
@@ -344,7 +389,7 @@ fn a_squash_merged_pin_is_guided_in_a_fresh_clone() {
     assert_eq!(
         ok(&clone, &["check"]),
         format!(
-            "warning: pin refs: 1 entry has no local pin ref (normal in a fresh clone or CI); backlog repair-refs recreates them: {id}\nwarning: pins: 1 entry pins a commit that is not in this clone; backlog repin re-pins them: {id}\n0 errors, 2 warnings\n"
+            "warning: pins: 1 entry pins a commit that is not in this clone; fix each with backlog edit <id> <locations> after checking the lines at HEAD; backlog repin prints the command: {id}\n0 errors, 1 warnings\n"
         )
     );
 
@@ -380,7 +425,7 @@ fn a_squash_merged_pin_is_guided_in_a_fresh_clone() {
     assert_eq!(
         stdout(&repaired),
         format!(
-            "unrepairable: {id} names commit {}, which is not in this clone\ncreated 0, repointed 0, already fine 0, unrepairable 1\n1 unrepairable: the commits are not in this clone; backlog repin\n",
+            "unrepairable: {id} names commit {}, which is not in this clone\ncreated 0, repointed 0, already fine 0, unrepairable 1\n1 unrepairable: the commits are not in this clone; fix each with backlog edit <id> <locations> (backlog repin prints the command)\n",
             squashed.pinned
         )
     );
@@ -399,6 +444,52 @@ fn a_squash_merged_pin_is_guided_in_a_fresh_clone() {
     assert_eq!(stderr(&edited), "");
     assert_eq!(pinned_commit(&clone, id), squashed.squash);
     assert_eq!(ok(&clone, &["check"]), CLEAN);
+}
+
+#[test]
+fn repin_defers_before_asking_for_a_manual_edit_when_head_is_not_on_a_remote_branch() {
+    let world = world();
+    let author = world.author();
+    git(&author, &["checkout", "-q", "-b", "work2"]);
+    write(&author, "src/a.rs", &format!("{}more\n", numbered(10)));
+    commit_all(&author, "feature work");
+    let (id, _) = create(&author, &["src/a.rs:1-2"]);
+    write(&author, "src/a.rs", &format!("changed\n{}", numbered(10)));
+    commit_all(&author, "move the cited lines");
+    let before = entry_text(&author, &id);
+    let out = run(&author, &["repin", &id]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(stdout(&out), NOT_YET);
+    assert_eq!(entry_text(&author, &id), before);
+}
+
+#[test]
+fn a_fresh_clone_only_offers_repair_refs_for_pins_it_can_recreate() {
+    let squashed = squashed();
+    let author = squashed.world.author();
+    let (second, _) = create(&author, &["src/b.rs:3"]);
+    commit_all(&author, "second entry");
+    git(&author, &["push", "-q", "origin", "main"]);
+    let clone = squashed.world.clone_as("clone");
+    let id = &squashed.id;
+    assert_eq!(
+        ok(&clone, &["check"]),
+        format!(
+            "warning: pin refs: 1 entry has no local pin ref (normal in a fresh clone or CI); backlog repair-refs recreates them: {second}\nwarning: pins: 1 entry pins a commit that is not in this clone; fix each with backlog edit <id> <locations> after checking the lines at HEAD; backlog repin prints the command: {id}\n0 errors, 2 warnings\n"
+        )
+    );
+    let repaired = ok(&clone, &["repair-refs"]);
+    let lines: Vec<&str> = repaired.lines().collect();
+    assert_eq!(
+        lines.get(lines.len().saturating_sub(2)..),
+        Some(
+            [
+                "created 1, repointed 0, already fine 0, unrepairable 1",
+                "1 unrepairable: the commits are not in this clone; fix each with backlog edit <id> <locations> (backlog repin prints the command)"
+            ]
+            .as_slice()
+        )
+    );
 }
 
 #[test]

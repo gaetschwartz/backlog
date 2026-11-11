@@ -18,6 +18,7 @@ use crate::init::refresh::{self, FileStatus};
 use crate::refs::{
     PinStanding, has_remote_branches, legacy_refs, pin_standing, pinned_ids, pins_held_elsewhere,
 };
+use crate::repin::choose_pin;
 use crate::repo::Repo;
 use crate::resolve::resolve_location;
 use crate::schema::{Entry, LATEST};
@@ -148,15 +149,24 @@ async fn pin_findings(
         let named = refs
             .iter()
             .any(|r| r.id == id && r.commit.as_deref() == Some(commit.as_str()));
-        if !named {
-            unpinned.push(id);
-        }
-        if entry.resolution.is_some() {
+        let resolved = entry.resolution.is_some();
+        if named && resolved {
             continue;
         }
-        match pin_standing(repo, commit.as_str(), remotes).await? {
+        let standing = pin_standing(repo, commit.as_str(), remotes && !resolved).await?;
+        if !named && standing != PinStanding::MissingCommit {
+            unpinned.push(id);
+        }
+        if resolved {
+            continue;
+        }
+        match standing {
             PinStanding::MissingCommit => missing.push(id),
-            PinStanding::OffRemote => off_remote.push(id),
+            PinStanding::OffRemote => {
+                if !choose_pin(repo, &entry.locations).await?.off_remote {
+                    off_remote.push(id);
+                }
+            }
             PinStanding::Settled => {}
         }
     }
@@ -176,7 +186,7 @@ async fn pin_findings(
             Level::Warning,
             "pins",
             format!(
-                "{}; backlog repin re-pins them: {}",
+                "{}; fix each with backlog edit <id> <locations> after checking the lines at HEAD; backlog repin prints the command: {}",
                 count_entries(
                     &missing,
                     "pins a commit that is not in this clone",
