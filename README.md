@@ -2,7 +2,9 @@
 
 A project backlog stored as one sealed [TOML](https://toml.io) file per entry, managed by a single native binary. Every
 entry cites code locations and pins the commit it was written against, so the cited lines can still be shown after the
-code has moved. Every entry carries a content seal, so a file that was changed by hand is caught by `check`.
+code has moved. Every entry carries a content seal, an integrity checksum: a file that was changed outside the tool is
+caught by `check`. The seal is not a security boundary (anyone who can write the file can compute it); the Claude Code
+hooks and the review of `git diff` are what guard the entries.
 
 `backlog` replaces the Nushell tool `backlog-nu` (same commands and ideas, one binary, a new on-disk format and one
 explicit migration). It needs `git` at run time and nothing else.
@@ -20,7 +22,7 @@ backlog init            # inside a git repository
 ## Usage
 
 ```
-backlog create [--tags ingest] [--no-infer] --priority 2 "note text" crates/mail/src/idle.rs:123-321 README.md
+backlog create [--tags ingest] [--no-infer] [--allow-duplicate] --priority 2 "note text" crates/mail/src/idle.rs:123-321 README.md
 backlog edit ID [--tags A,B] [--priority N] [--note TEXT] [--blocked-by IDS] [LOCATION...]
 backlog edit ID --adopt
 backlog list [-n N] [-s FIELDS] [--priority 1,2] [--tag a,b] [--commit SHA] [--since D] [--until D] [--path TEXT]
@@ -30,10 +32,12 @@ backlog show ID [-A N] [-B N] [-C N] [--now] [-r]
 backlog locate ID... [-r]
 backlog resolve ID... [--note TEXT]
 backlog reopen ID...
-backlog rm ID...
+backlog rm [--force] ID...
 backlog tags [-r]
 backlog tags --of PATH... [-r]
+backlog tags rename OLD NEW
 backlog check [--staged] [-r]
+backlog repin [ID...] [--dry]
 backlog gc-refs [--dry]
 backlog repair-refs [--dry]
 backlog init [flags]
@@ -44,37 +48,65 @@ backlog migrate [--dry-run] [-r] [--no-files] [--remove-vendored]
 
 A note or query that starts with a dash goes after a double dash: `backlog create --tags ui --priority 2 -- "- note" README.md`.
 
-- **Locations** are `path[:start[-end]]`, relative to the repository root. The line spec is read from the text after the
-  last colon, and only when it is `digits` or `digits-digits`; otherwise the whole argument is the path. `create` refuses a
-  path that is missing at `HEAD`, a range beyond the end of the file at `HEAD`, and line numbers on a file with
-  uncommitted changes (the bare path is allowed).
+- **Ids** are accepted case-insensitively and as a unique prefix of at least 3 characters (`backlog show a1b`). Output
+  always uses the canonical id. A prefix that matches several entries, or is shorter than 3 characters, is an error
+  (the first names the candidates). `--blocked-by` takes the same forms.
+- **Locations** are `path[:start[-end]]`. The line spec is read from the text after the last colon, and only when it is
+  `digits` or `digits-digits`; otherwise the whole argument is the path. A path may be written `./x`, with backslashes,
+  as an absolute path inside the repository, or relative to the current directory (the repository-relative reading is
+  tried first, then the current-directory one; the first that exists at `HEAD` wins). The stored form is relative to the
+  repository root with forward slashes, and `location: <stored>` is printed on stderr when it differs from what was
+  typed. `list`/`search` `--path`/`--glob` and `tags --of` normalise the same way. `create` refuses a path that is
+  missing at `HEAD` and a range beyond the end of the file at `HEAD`.
+- **Files with uncommitted changes.** Line numbers are read as working-tree lines. Lines inside unchanged text are
+  accepted and stored at their `HEAD` line numbers (`location: main.rs:12-14 (lines 10-12 at HEAD)` on stderr); lines
+  that touch uncommitted text are refused (`these lines are uncommitted; commit first, cite the bare path, or cite
+  unchanged lines`). A file that is new or untracked is refused (`is not committed yet`), even as a bare path. On a
+  tracked file the bare path always works.
+- **Duplicates.** `create` refuses a note that matches (after trimming) an open entry citing exactly the same locations,
+  and names it (`already recorded as <id> (P<n>); nothing created`); `--allow-duplicate` creates it anyway. Open entries
+  whose locations merely overlap the new ones are listed as `note: open entries already cite ...` lines on stderr (at
+  most three), and the entry is still created.
 - **`edit`** changes the given fields. `--blocked-by ""` clears the list. Locations given as arguments replace the whole
-  list; they are validated like `create` and re-pin the entry to `HEAD` (`added_at_commit` becomes `HEAD` and a pin ref
-  for it is added beside the existing ones; `added` stays). Every edit re-validates and re-seals, and writes nothing when
+  list; they are validated like `create` and re-pin the entry (`added_at_commit` becomes the commit the pin chooser
+  picks, normally `HEAD`, and a pin ref for it is added beside the existing ones; `added` stays). Every edit re-validates and re-seals, and writes nothing when
   validation fails.
 - **`edit --adopt`** is the only way to accept a file edited by hand. It is exclusive with every other option, reads the
   file as it is on disk, runs the full validation (id equals file name, tags within the configured vocabulary, locations resolve at the
   pinned commit when that commit exists, `added_at_commit` is one of the id's pinned commits when the id has any pin ref),
   and only then re-seals and rewrites the file in canonical formatting. On failure it prints every error and leaves the
-  file untouched. Agents must never run it unless the user asks.
+  file untouched. Approving it is the user's call: the Claude Code hook turns an agent's `edit --adopt` (and `migrate`)
+  into a prompt for the user instead of letting it run.
 - **`list` and `search`** sort on a comma-separated field list (`priority`, `added`, `id`; default
   `priority,added`). A `-` prefix reverses a field: `--sort=-added`. `id` is always the final key, so the order is total. `--since` and `--until` take a date, a datetime or a duration (`7day`, `2wk`). A
   bare date (`2026-10-05`) means the whole local day: `--since` starts at 00:00 and `--until` ends at 23:59:59.
-  `--tag a,b` keeps entries carrying any of the tags, and `search` also matches tags. `--path` is a substring of a location path (entries without locations never match); `--glob PATTERN[,PATTERN...]` (repeatable) keeps entries with a location matching any glob (`*` stays inside a directory, `**` crosses; a directory location such as `crates/mail` matches `crates/mail/**`), combined with the other filters; `--commit` is a prefix of
+  `--tag a,b` keeps entries carrying any of the tags, and `search` also matches tags. The words of a `search` query are
+  joined with single spaces: `backlog search a b c` looks for `a b c`. `--path` is a substring of a location path (entries without locations never match); `--glob PATTERN[,PATTERN...]` (repeatable) keeps entries with a location matching any glob (`*` stays inside a directory, `**` crosses; a directory location such as `crates/mail` matches `crates/mail/**`), combined with the other filters; `--commit` is a prefix of
   `added_at_commit`. Times display in local time.
 - **Open and resolved.** `list` and `search` show open entries only. `--resolved` shows only resolved entries and `--all`
   both (resolved lines end with `[resolved DATE]`). `--ready` keeps open entries with no open blocker, `--blocked` open
   entries with at least one blocker that is open or missing (a dangling id also stays a `check` error). A resolved blocker
   does not block. `--ready` and `--blocked` only make sense for open entries, so they conflict with each other and with
   `--resolved` and `--all`, as do `--resolved` and `--all`; clap reports a usage error. Both combine with every other filter.
+- **Seal failures and merge conflicts in `list`/`search`.** A row whose seal fails ends with ` [SEAL MISMATCH]`, and the
+  command prints `N entries fail their seal; run backlog check` on stderr; `-r` rows always carry `seal_ok`. An entry
+  file in an unresolved merge conflict is skipped and named on stderr (`skipped N entries with an unresolved merge
+  conflict: ...; run backlog check`).
 - **`resolve`** marks entries resolved: it sets `status = "resolved"`, `resolved` (now), `resolved_at_commit` (`HEAD`) and,
   with `--note`, `resolution`, then re-seals and rewrites the file on the latest schema under the per-entry lock. Pin refs
   are kept. Several ids are processed in turn and each outcome is printed (`resolved <id>`, `<id> is already resolved` for a
   no-op that rewrites nothing, or an error on stderr); the exit status is non-zero if any id failed, and the others are
-  still applied. An entry that is invalid under the current config (a tag outside the vocabulary, too few tags) is refused with
-  its problems instead of being sealed as is; fix it with `backlog edit`. **`reopen`** clears the resolution and sets the entry back to open. **`rm`** is for entries recorded by
-  mistake: it warns on stderr when other entries still list the removed id in `blocked_by` (they then show a dangling
-  blocker error in `check`) and removes it anyway.
+  still applied. An entry that is invalid under the current config (too few tags, a malformed field) is refused with its problems
+  instead of being sealed as is; fix it with `backlog edit`. A tag that has since left the closed vocabulary does not make
+  an entry invalid: `resolve`, `reopen` and an `edit` of `--priority`, `--note`, `--blocked-by` or the locations still
+  work, and `check` only warns (`tag "x" is no longer in the configured tags`). The vocabulary is enforced when a tag is
+  added, by `create --tags` or `edit --tags`. **`reopen`** clears the resolution and sets the entry back to open.
+  **`rm`** is for entries recorded by mistake: it warns on stderr when other entries still list the removed id in
+  `blocked_by` (they then show a dangling blocker error in `check`) and removes it anyway. It refuses a file that does not
+  parse and points at `rm --force ID`, which deletes it (`removed <id> (unparseable)`).
+- **`tags rename OLD NEW`** renames a tag in the vocabulary (comments and layout of `.config.toml` are kept) and on every
+  entry that carries it, re-sealing each (`retagged <id>`). It refuses a `NEW` already in the vocabulary, and an `OLD`
+  that is neither in the vocabulary nor on any entry.
 - **Dependencies.** `blocked_by` is stored; the reverse is not. `show` prints `blocks: x, y` by scanning every entry
   (`show -r` has a `blocks` array), `edit --blocked-by` (and `edit --adopt`) refuses a change that closes a `blocked_by` cycle, and `check` reports any cycle as an error naming its ids in order
   (`a -> b -> a`), once per cycle.
@@ -82,9 +114,13 @@ A note or query that starts with a dash goes after a double dash: `backlog creat
   stderr: `backlog list -r | jq '.[] | select(.priority == 1)'`.
 - **`show`** prints each location with line numbers, the cited lines marked `>`, and `-A`/`-B`/`-C` lines of context
   (default 3 each, clamped to the file), read from the pinned commit. It reports how many commits the pin is behind
-  `HEAD` and whether each file changed since. `show -r` prints the record with expanded `lines` (`n`, `text`, `cited`)
-  and the `ref` that was used. A resolved entry also prints `resolved:` and `resolution:` lines (`resolved`,
-  `resolved_at_commit`, `resolution` in the JSON), and every entry its `blocks:` line.
+  `HEAD` (`1 commit behind HEAD`, or `not an ancestor of HEAD` after a history rewrite) and whether each file changed
+  since. When neither the pin ref nor `added_at_commit` exists in the clone, the lines shown are the ones at `HEAD`, and a
+  notice says so and points at `backlog repin`. An entry that fails its seal starts with a `WARNING` line. `show -r`
+  prints the record with expanded `lines` (`n`, `text`, `cited`) and the `ref` that was used. A resolved entry also
+  prints `resolved: <time> in <sha>` and `resolution:` lines, and every entry its `blocks:` line. The sha is the commit
+  that introduced the resolved status into the entry file (`(not committed yet)` before that; `resolved_in_commit` in
+  the JSON, with `resolution` and `resolved_at_commit`, which stays `HEAD` at the moment of `resolve`).
 
 ### locate
 
@@ -118,7 +154,7 @@ a1b2c3  src/gone.rs:3  error: src/gone.rs does not exist at its pinned commit 47
 (`path`, `start`, `end`), `status` (`unchanged`, `modified`, `deleted`, `file-deleted`, `error`), `new` (same shape, when any),
 `commit` (when any), `message` (the reason, for `error` only) and `approximate`. When the pinned commit is not an ancestor of `HEAD` (rewritten history) the
 translation falls back to a tree diff, every result has `approximate: true`, and no line-removing commit is named. An entry
-whose pinned commit is missing from the clone is an error naming the id. Resolved entries can be located too.
+whose pinned commit is missing from the clone is an error naming the id and saying to re-pin with `backlog repin <id>` or `backlog edit <id> <locations>`. Resolved entries can be located too.
 
 ### check
 
@@ -126,15 +162,20 @@ whose pinned commit is missing from the clone is an error naming the id. Resolve
 
 - the config (`.config.toml`, required, not sealed) and every entry;
 - the seal of every entry;
-- file name against id, id uniqueness, `blocked_by` targets (unknown ids, and cycles with the ids in order), tags (charset, configured vocabulary, `tags_required`);
+- file name against id, id uniqueness, `blocked_by` targets (unknown ids, and cycles with the ids in order), tags (charset, `tags_required`; the configured vocabulary is checked when a tag is added, see below);
+- a warning, never an error, for every tag an entry carries that is no longer in the configured tags (`tag "x" is no longer in the configured tags`): narrowing the vocabulary never fails sealed entries, and `backlog tags rename` is the way to move them to another name;
 - a warning, never an error, for every tag with globs that none of the entry's locations match, unless its `out_of_scope` is `allow`;
 - a warning, never an error, for every entry still on an older schema (`N entries on schema 1, run `backlog migrate``) and for an older config;
-- a warning, never an error, for an installed skill, rule or git hook that backlog manages but whose text differs from this binary's (`skill: .claude/skills/backlog/SKILL.md is out of date, run `backlog migrate``). It is silent when the feature is off in `[install]`, when the file is absent, and when the file is not backlog's own;
+- a warning, never an error, for a skill, rule, git hook or Claude Code hook entry that backlog manages and that is out of date (`skill: .claude/skills/backlog/SKILL.md is out of date, run `backlog migrate``), or that was edited locally at the current version (`... is locally modified; `backlog init --force-skill` restores it`). It is silent when the feature is off in `[install]`, when the file is absent, when the file is not backlog's own, and when the file was written by a newer binary. See "Refreshing the managed files";
+- a warning when `[install] git_hook = true` and this clone has no pre-commit hook (`git hook: not installed in this clone; run backlog migrate`; hooks are not versioned by git). It is silent when the `CI` environment variable is non-empty;
+- an error for an entry file in an unresolved merge conflict (unmerged index stages, or conflict markers in the file), with the recipe: `git checkout --ours|--theirs <path>` to take one side, `git add <path>`, then re-apply the other side's change with `backlog edit <id>`. When the entry was removed on one side and edited on the other, keep it with `git add <path>` or drop it with `backlog rm <id>` (and stage the deletion with `git add` afterwards, which clears the conflict). `show`, `edit`, `resolve`, `reopen` and `repin` refuse such an entry with the same recipe (`rm` refuses only the content conflict); `list` and `search` skip it and name it;
 - that the backlog directory holds only `<id>.toml` files and `.config.toml`: any other `*.toml` file (a hidden file, a
   name that is not an id) is an error naming the file, and a symlinked entry is an error;
-- the pin ref `refs/backlog/<id>/<added_at_commit>`: an absent ref is only a warning (fresh clones and CI have none), and
-  further refs for the same id are normal (other branches carry files that name other commits). When the pinned commit is
-  reachable from a local branch, the warning ends with the fix, `backlog repair-refs`, and the equivalent `git update-ref` command;
+- the pin refs `refs/backlog/<id>/<added_at_commit>`, in aggregate, never one finding per entry:
+  - `pin refs: N entries have no local pin ref (normal in a fresh clone or CI); backlog repair-refs recreates them: ids` is one warning (fresh clones and CI have none; further refs for the same id are normal, since other branches carry files that name other commits);
+  - `pins: N entries pin commits that are not in this clone; backlog repin re-pins them: ids` is one warning, for open entries;
+  - `pins: N entries are pinned to commits that are on no remote branch; run backlog repin: ids` is one warning, for open entries, and only when the repository has remote-tracking branches (see "Pinned commits");
+  - a pin ref whose value differs from the commit in its name is an error (`pin ref refs/backlog/<id>/<sha> points to <sha>, not to the commit it names`); `backlog repair-refs` repoints it;
 - that no legacy pin ref `refs/backlog/<id>` is left: each one is an error that says to run `backlog migrate`;
 - every location at the pinned commit: an error when the commit exists and the path or range does not resolve, a warning
   when the commit object is absent.
@@ -180,8 +221,11 @@ skill = true
 
 `out_of_scope` (below) is optional and `backlog init` does not write it.
 
-`min_version` is the version gate: every command that reads the config refuses to run when the binary is older, and says
-to run `backlog self update`. `[install]` records what `backlog init` set up, and becomes its defaults on the next run.
+`min_version` is the version gate: every command that finds a backlog (not only `create` and `resolve`) refuses to run when
+the binary is older, and says to run `backlog self update`. The hooks stay fail-open, but print one line on stderr saying
+the check was skipped for that reason. `backlog init --dir` and `backlog migrate` raise it when they write something an
+older binary would misread (the pointer file, a stamped managed file). `[install]` records what `backlog init` set up,
+and becomes its defaults on the next run.
 
 ### Tags
 
@@ -202,7 +246,9 @@ out_of_scope = "deny"
 ```
 
 `tags_required` (default 0) is the minimum number of tags per entry; `create --tags a,b` and `edit --tags a,b` (which
-replaces the whole set) refuse names outside a closed set. `backlog tags` prints the vocabulary with its globs and the
+replaces the whole set) refuse names outside a closed set. Only tags that are being added are checked: an entry that
+carries a tag the vocabulary has since dropped keeps working (`edit --tags` may keep it, `resolve` and `reopen` ignore
+it) and `check` warns. `backlog tags rename OLD NEW` renames a tag in the vocabulary and on every entry. `backlog tags` prints the vocabulary with its globs and the
 effective scope policy of each tag (`-r` as JSON). A schema 1 config with `areas = [...]` is read as a
 closed `tags` set with `tags_required = 1`.
 
@@ -226,7 +272,7 @@ errors, so changing a glob cannot make sealed entries fail. Tags without globs a
 schema = 2
 id = "a1b2c3"
 added = "2026-10-08T08:00:00Z"
-added_at_commit = "<full sha of HEAD at creation>"
+added_at_commit = "<full sha of the pinned commit>"
 tags = ["ingest"]
 priority = 2
 note = "..."
@@ -259,15 +305,20 @@ the single `area` by `tags` and added `status`. Any version can be read: the fil
 its own schema, its seal is verified with that schema's formula, and it is upgraded in memory. Reads (`list`, `show`,
 `search`, `check`) never write. A change to an entry (`create`, `edit`, `edit --adopt`) rewrites that one file on the
 latest schema with a new seal, so a directory can hold several schemas at once. An entry on a schema newer than the
-binary is refused with a hint to run `backlog self update`.
+binary makes the commands that read entries fail with a hint to run `backlog self update`.
 
 ### The seal
+
+The seal is an integrity checksum: it detects a change made outside the tool (a hand edit, a bad merge, a tool that
+rewrote the file). It is not a security boundary, since anyone who can write the file can recompute it. What stops an
+agent from editing entries is the Claude Code hook (see "Hooks") and the review of `git diff`.
 
 `seal` is the lowercase hex SHA-256 of the compact JSON of the entry without `seal`: fields in a fixed order
 (`schema, id, added, added_at_commit, tags, priority, locations, note, blocked_by, status, resolved, resolved_at_commit, resolution`; the last three are omitted while the entry is open). Entries on an older schema keep the seal formula of their own schema, which is verified before the entry is upgraded in memory. It covers values, not file
 formatting, so reformatting or reordering keys keeps it valid, and any value change breaks it. Entries are changed only
-through `backlog create|edit|resolve|reopen|rm`. A hand edit is re-accepted only through `backlog edit <id> --adopt`, which the user
-runs. **Agents must never read, copy or recompute a seal, and never run `--adopt` unless the user asks.**
+through `backlog create|edit|resolve|reopen|rm` (and `tags rename`, `repin`). A hand edit is re-accepted only through
+`backlog edit <id> --adopt`, which the user runs. `list -r` and `show -r` print the seal's validity as `seal_ok`; `-r`
+also prints the seal itself. **Agents must never copy or recompute a seal, and never run `--adopt` unless the user asks.**
 
 `--adopt` cannot change what the repository vouches for. When the entry is tracked at `HEAD` it cannot change `added`;
 `added_at_commit` must be one of the id's pinned commits when the id has any pin ref, else equal the tracked value. With
@@ -279,9 +330,9 @@ Every pinned commit has its own ref, `refs/backlog/<id>/<added_at_commit>`, whos
 alive through amends, rebases and `git gc`. The refs are shared by every worktree of the repository while the entry files
 belong to a branch, so an id can have several refs, one per commit that some branch's file names.
 
-- `create` pins `HEAD`.
-- `edit` with locations adds the ref for the new `HEAD` and leaves the existing refs of the id alone; when the commit does
-  not change it adds nothing.
+- `create` pins the commit the pin chooser picks (below), normally `HEAD`.
+- `edit` with locations adds the ref for the newly chosen commit and leaves the existing refs of the id alone; when the
+  commit does not change it adds nothing.
 - `rm` deletes the file and, of the id's refs, only those that no other branch or worktree still names: a ref survives
   while some other local branch tip, or the HEAD of another worktree (a detached one included), has
   `<backlog dir>/<id>.toml` naming that commit. The current checkout does not count, since it stops tracking the file once
@@ -291,7 +342,28 @@ belong to a branch, so an id can have several refs, one per commit that some bra
 - `show` reads from `refs/backlog/<id>/<added_at_commit>`, else `added_at_commit`, else `HEAD` with a prominent notice.
 - A new id is never one that has any ref.
 
-The refs live in the local repository: push them (`git push origin 'refs/backlog/*'`) if other clones need them.
+The refs live in the local repository: push them (`git push origin 'refs/backlog/*'`) if other clones need them. A pin
+on a commit that is on a remote branch needs no ref elsewhere: any clone that has fetched the branch has the commit, and
+`show` falls back to `added_at_commit`.
+
+### The pin chooser and `repin`
+
+A pin that lives only on a local, unpushed commit becomes unreadable to everyone else (and, after a squash or a rebase, to
+you). `create` and `edit` with locations therefore choose the commit to pin:
+
+- `HEAD`, when the repository has no remote-tracking branches (nothing changes there) or `HEAD` is on one of them;
+- otherwise the merge-base of `HEAD` with a remote branch (the upstream of `HEAD`, then `origin/HEAD`, then the other
+  remote-tracking branches, first match), when every file the entry cites is identical there and at `HEAD`;
+- otherwise `HEAD`, with `note: pinned to <sha>, which is not on any remote branch; run backlog repin after it is merged`.
+
+`backlog repin [ID...] [--dry]` re-pins open entries whose pin is not in this clone or is on no remote branch; with no
+ids, every such entry. It translates the cited lines to `HEAD` as `locate` does, so lines that moved update the stored
+locations (`repinned <id> <old> -> <new> (a:1 -> a:5)`), and writes the new pin ref. An entry it cannot do alone is
+reported with the exact `backlog edit <id> <locations>` command to run after checking the lines, and the exit status is 1:
+the pinned commit is missing from the clone (the cited lines cannot be checked), or its lines were edited, deleted or
+their file removed since. Resolved entries and entries without locations are skipped; with explicit ids, an entry whose
+pin is already on a remote branch is re-pinned too (to the commit the chooser picks). `--dry` writes nothing. An entry in a merge
+conflict is refused.
 
 ### Collecting and recreating refs
 
@@ -300,16 +372,18 @@ backlog gc-refs [--dry]
 backlog repair-refs [--dry]
 ```
 
-`gc-refs` deletes every `refs/backlog/<id>/<commit>` for which no local branch tip, no worktree HEAD, and neither the
-index nor the working tree of the current checkout has `<backlog dir>/<id>.toml` naming `<commit>`. `--dry` deletes
-nothing and lists what it would delete. It never runs on its own. Uncommitted files in other worktrees are not seen: run
-it where nothing of the kind is pending, or use `--dry` first.
+`gc-refs` deletes the pin refs of an id for which no entry file exists anywhere it looks: the working tree, the index and
+`HEAD` of the current checkout, every local branch, every remote-tracking branch, the HEAD, index and working tree of
+the other worktrees, and every stash. An id that exists in any of them keeps all its refs, including refs for older
+pinned commits; it reports how many it kept (`kept N pin ref(s) whose entry exists only in another branch, worktree or
+stash`). `--dry` deletes nothing and lists what it would delete. It never runs on its own.
 
 `repair-refs` is the additive counterpart: for every entry file in the working tree or index of the current checkout, it
 creates `refs/backlog/<id>/<added_at_commit>` when it is missing. A commit that is not a full object id present in this
-clone cannot be pinned: that entry is reported as unrepairable and nothing is created for it. It prints each created ref
-and a summary (`created`, `already fine`, `unrepairable`), is idempotent, never deletes a ref and never rewrites an
-entry. `--dry` creates nothing.
+clone cannot be pinned: that entry is reported as unrepairable (`backlog repin` or `backlog edit` is the way out) and
+nothing is created for it. It also repoints a pin ref whose value differs from the commit in its name. It prints each
+created or repointed ref and a summary (`created N, repointed N, already fine N, unrepairable N`), is idempotent, never
+deletes a ref and never rewrites an entry. `--dry` changes nothing.
 
 ### Writes and locks
 
@@ -317,17 +391,41 @@ An entry file is written to a hidden temporary file beside it and renamed over t
 truncated entry. `create`, `edit`, `edit --adopt`, `resolve`, `reopen` and `rm` hold a per-entry lock for the whole read-modify-write: an
 atomic `mkdir` of `<git common dir>/backlog/locks/<id>.lock` (outside the backlog directory, shared by all worktrees),
 taken before the entry is read. A second command waits briefly and then fails with a message naming the holder. A lock
-whose process is gone, or that is stale, is broken.
+whose process is gone (checked on Windows too) is broken at once, and one older than two minutes is broken as stale.
+`repin` and `tags rename` take the same locks. Earlier releases kept locks in `<git common dir>/backlog-nu/locks`; that
+directory is abandoned and may be deleted.
 
 ## Environment
 
 | Variable | Meaning |
 |---|---|
 | `BACKLOG_PATH` | The backlog directory. Empty counts as unset. A relative value is resolved against the current directory. |
+| `CI` | When non-empty, `check` does not warn that the git pre-commit hook is missing from this clone. |
+| `CLAUDE_PROJECT_DIR` | Set by Claude Code; the hooks look for the backlog from the payload `cwd`, then from here. |
 
-Without `BACKLOG_PATH`, `backlog/` is searched upward from the current directory for the first one holding
-`.config.toml`; when there is none the directory is `./backlog`. Git commands always run in the repository that contains
-the backlog directory, so location paths mean the same thing wherever you invoke from.
+### Finding the backlog
+
+One function, reading only the filesystem, finds the backlog for every command (and for the Claude Code hooks):
+
+1. `BACKLOG_PATH`, when set and not empty.
+2. Otherwise a walk up from the current directory. At each directory, first a pointer file `.backlog.toml` (`dir = "<path>"`,
+   relative to the directory holding the pointer, naming a directory that has a `.config.toml`), then
+   `backlog/.config.toml`. The walk stops at the repository root, the first directory that contains `.git`.
+
+A pointer file is written, and tracked in git, by `backlog init --dir X` when `X` is not `backlog`. A pointer that is
+absolute, leaves the repository or names a directory without `.config.toml` is an error (`cannot use the pointer file`).
+`init --dir` refuses to create a second backlog beside an existing `backlog/` and to contradict an existing pointer.
+
+Every command except `init`, `self` and `hook` needs a backlog. Without one it fails with
+
+```
+error: no backlog found from <cwd> (looked for backlog/.config.toml upward)
+  help: run backlog init in the repository root
+```
+
+(`migrate` is the exception: it does the same lookup and also accepts a directory that still holds a legacy
+`.config.nuon`; when it finds neither, it reports an error about `<cwd>/backlog` instead.) Git commands always run in the repository that contains the backlog directory, so location paths mean
+the same thing wherever you invoke from.
 
 The release repository and API that `backlog self update` talks to can be overridden with `BACKLOG_RELEASE_REPO`
 (default `gaetschwartz/backlog`) and `BACKLOG_API_BASE` (default `https://api.github.com`). `NO_COLOR` turns colour off.
@@ -388,13 +486,18 @@ Run it inside a git repository to set it up for `backlog`:
 backlog init
 ```
 
-It asks, with the default shown: the backlog directory (`backlog`), the tags (a comma list, empty for free tags) and the minimum tags per entry (`0`, or `1` with a list), only when
-`.config.toml` does not exist yet, and whether to install the git pre-commit hook, the Claude Code hooks and the Claude
+It asks, with the default shown: the backlog directory (`backlog`, relative to the repository root; skipped when a backlog
+is already found from here, or `--dir` or `BACKLOG_PATH` names one), the tags (a comma list, empty for free tags) and the
+minimum tags per entry (`0`, or `1` with a list), only when `.config.toml` does not exist yet, and whether to install the git pre-commit hook, the Claude Code hooks and the Claude
 Code skill with its rule (all yes). Before it writes anything it prints the plan, naming every file it will
 create or change, and asks for confirmation. It then writes:
 
 - `<backlog dir>/.config.toml` (only when absent: `schema`, `tags`, `tags_required` and `min_version`, the running version) and always the
   `[install]` record of the answers;
+- when the backlog directory is not `backlog`, the pointer file `.backlog.toml` at the repository top level
+  (`dir = "docs/backlog"`), which is what makes the directory discoverable from anywhere in the repository. Commit it.
+  `init` also raises `min_version` then, since an older binary cannot follow a pointer. It refuses a `--dir` that would
+  create a second backlog beside an existing `backlog/.config.toml`, and one that contradicts the pointer already there;
 - `<git common dir>/hooks/pre-commit`, the shim described under "Git pre-commit hook";
 - the hooks in `.claude/settings.json`, merged with the existing JSON: other keys and other hooks are never touched, a key
   keeps its position, and our two entries are added only when absent;
@@ -413,13 +516,23 @@ Running it again changes nothing and says `already up to date` per item; the rec
 | `--dry-run` | print the plan and change nothing |
 | `--tags a,b` | the closed tag set of a new backlog (omitted: any tag is accepted) |
 | `--tags-required N` | the minimum number of tags per entry of a new backlog |
-| `--dir PATH` | the backlog directory (relative to the current directory) |
+| `--dir PATH` | the backlog directory (relative to the current directory, inside the repository); a directory other than `backlog` gets a `.backlog.toml` pointer |
 | `--no-git-hook`, `--no-claude-hook`, `--no-skill` | leave that feature out (the positive forms `--git-hook`, ... answer yes without asking) |
-| `--force-skill` | overwrite a `SKILL.md` or rule file that backlog does not manage |
+| `--force-skill` | overwrite a `SKILL.md` or rule file that backlog does not manage, that was edited locally, or that a newer binary wrote |
 
 It refuses, and writes nothing at all, when it would have to write through a symlinked hook, chain over an existing
 `pre-commit.before-backlog`, parse a `settings.json` that is not a JSON object, or overwrite a skill file it does not
 manage. Commit the result.
+
+### Windows
+
+- Git for Windows is required: `backlog` runs `git`, the git pre-commit hook is a `sh` script that git runs with its own
+  `sh`, and Claude Code runs the hook commands in Git Bash (see "Claude Code hooks").
+- Locations may be written with backslashes or as absolute paths; they are stored with forward slashes relative to the
+  repository root. A path is compared case-insensitively against the repository root, and a name that differs from the
+  tracked one only in case is refused with a `did you mean` hint.
+- A lock left by a crashed process is detected and broken at once, as on Unix.
+- A checkout with `core.autocrlf` (CRLF line endings) does not make `check` report the skill, rule or git hook as modified.
 
 ## Hooks
 
@@ -449,7 +562,7 @@ by the marker line `# backlog managed pre-commit hook`).
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit|mcp__plugin_serena_serena__.*|Bash",
+        "matcher": "*",
         "hooks": [{"type": "command", "command": "command -v backlog >/dev/null 2>&1 || { echo \"backlog: not installed; the backlog hook is skipped (install: https://github.com/gaetschwartz/backlog#install)\" >&2; exit 0; }; exec backlog hook pre"}]
       }
     ],
@@ -463,27 +576,55 @@ by the marker line `# backlog managed pre-commit hook`).
 }
 ```
 
-- **PreToolUse** (`backlog hook pre`) denies the edit tools (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`) and the Serena
-  write tools when the resolved path is an entry file (`<backlog dir>/<id>.toml`; `.config.toml` and everything else stay
-  allowed), and classifies Bash (and Serena's `execute_shell_command`) commands that would delete, move, overwrite or
-  redirect into an entry file. It is a best-effort token scan: scripts that live in another file, command substitution and
-  computed paths pass it, and `check` still catches the result. `backlog <command>` itself is never seen as a mutation.
+**Shell requirement.** The hook commands are POSIX `sh`. Claude Code runs hook commands in Git Bash on Windows by
+default, so Git for Windows must be installed; Claude Code falls back to PowerShell only when Git Bash is missing, and
+there the `command -v ... || { ...; }; exec ...` wrapper does not parse, so the hooks fail. (Claude Code also has a
+per-hook `shell` field; these entries do not set it.)
+
+**Finding the backlog.** Both hooks use the same discovery as the CLI (see "Finding the backlog"), starting from the
+`cwd` in the hook payload, which follows the agent's `cd`, then from `CLAUDE_PROJECT_DIR`. A session started in a
+subdirectory, or in a parent of the repository, is guarded. When `min_version` is newer than the binary, the hooks print
+one stderr line saying so and skip their work (they stay fail-open).
+
+- **PreToolUse** (`backlog hook pre`) is path-based and decides per call, for the target of the call, not for the tool:
+  - `Edit`, `Write`, `MultiEdit`, `NotebookEdit` and every MCP tool whose name contains a write verb, or contains no
+    read verb at all, are denied when a path field of the input (`file_path`, `path`, `relative_path`, `notebook_path`,
+    `paths`, `source`, `destination`) names an entry file (`<backlog dir>/<id>.toml`), after resolving it against the
+    payload `cwd`. A scoped replace (`replace_in_files`) is denied when its scope covers the entry files.
+  - `Bash`, `PowerShell` and shell-like MCP tools are classified command by command with a tokenizer: redirects, `rm`,
+    `mv`, `cp`, `sed -i`, `Remove-Item`, `Set-Content`, `Out-File` and so on, when they would delete, move,
+    overwrite or write an entry file; `node -e` and `python -c` one-liners that name an entry file are scanned for
+    write-like words, `powershell -c` is classified as a nested command, and `-EncodedCommand` is denied whenever a
+    backlog exists, since it cannot be inspected. Read-only
+    commands (`cat`, `Get-Content`, `rg`, `Select-String`, ...) are allowlisted. `backlog <command>` itself is never seen
+    as a mutation.
+  - `backlog edit <id> --adopt` and `backlog migrate` get an `ask` decision: Claude Code prompts the user, who decides.
+  - `.config.toml` and everything else in the backlog directory stay writable by tools.
+  - **Known gaps** (`check` still catches the result): PowerShell scripts that live in a file, paths built dynamically at
+    run time, paths fed through a pipeline, and a bare-directory write by an external program (`robocopy` onto the
+    backlog directory). `git commit --no-verify` is not blocked either.
 - **PostToolUse** (`backlog hook post`) fingerprints the backlog directory and, only when it changed, runs `check`. **It
   never blocks**: it always exits 0, and findings are advisory context that says no tool call failed because of them and
-  gives the fix. Only errors are reported, never warnings, and an unchanged problem is reported once per session.
+  gives the fix. Only errors are reported, never warnings, and an unchanged set of problems is reported once per
+  session. The session state records the fingerprint and the structured findings, in
+  `<git common dir>/backlog/hook-state/` (the system temporary directory when git does not know the directory). Earlier
+  releases used `<temp dir>/backlog-hooks`, which stays the fallback when git does not know the directory; deleting it
+  only makes the post hook report the current errors once more.
 - An internal failure exits 1, which Claude Code treats as non-blocking.
 
-What each hook gates: PreToolUse denies the edit tools and shell mutations on entry files, and nothing else; PostToolUse
-gates nothing; the git pre-commit hook rejects a commit whose staged backlog changes fail `check --staged`.
+What each hook gates: PreToolUse denies edits and shell mutations that target an entry file and asks for the re-sealing
+commands; PostToolUse gates nothing; the git pre-commit hook rejects a commit whose staged backlog changes fail
+`check --staged`. The git hook fails open when `backlog` is not on `PATH`, by design: a hook that failed there would fail
+every commit.
 
 ### Claude Code skill
 
 `.claude/skills/backlog/SKILL.md` teaches an agent when to use the backlog, the `backlog` commands, which entries it may
 add on its own (found defects) and which need the user's yes (ideas, features), running `backlog tags` before `create`,
-resolving an entry the moment it is done (`rm` is for mistakes), never editing a sealed file, recomputing a seal or
-running `--adopt` or `migrate` unasked, and how to recover from each `check` finding. It is embedded in
-the binary and carries a `<!-- managed by backlog init -->` marker: `backlog init` overwrites it when it carries the marker
-(so a new release updates it) and refuses to touch a file that does not.
+resolving an entry the moment it is done (`rm` is for mistakes), never editing a sealed file, copying or recomputing a
+seal, or running `--adopt` or `migrate` unasked, and how to recover from each `check` finding. It is embedded in the
+binary and carries a `<!-- managed by backlog init -->` marker and a version stamp (see "Refreshing the managed files");
+`backlog init` and `backlog migrate` refresh it, and `init` refuses to touch a file that lacks the marker.
 
 A skill loads only when the agent judges it relevant, which misses the moment that matters most: a defect noticed in
 passing during unrelated work. `.claude/rules/backlog.md`, installed with the skill and managed the same way, is the
@@ -511,7 +652,7 @@ location at the recorded commit.
 
 Entries and the config carry a `schema`. A newer binary reads older schemas in memory and never rewrites them on a read;
 `backlog check` only warns (`N entries on schema 1, run `backlog migrate``). `backlog migrate` brings everything to the
-latest schema in one run, and it is run by the user: agents never run it unprompted and never recompute a seal by hand.
+latest schema in one run, and it is run by the user: the Claude Code hook asks the user to approve an agent's `migrate`, and agents never recompute a seal by hand.
 
 ```sh
 backlog migrate --dry-run   # print the plan, write nothing
@@ -534,18 +675,38 @@ It prints a plan first (config changes, entries to upgrade, already current, ski
   `refs/backlog/<id>` are converted);
 - a second run changes nothing and says so. `-r` prints the plan and the result as JSON.
 
-It also refreshes the files `backlog init` manages, so an update of the binary needs no separate `init`. Only the features
-recorded `true` in the config's `[install]` table are considered, and only files that are backlog's own: the skill
-(`.claude/skills/backlog/SKILL.md` and `.claude/rules/backlog.md`, recognised by their `managed by backlog init`
-marker) and the git `pre-commit` hook (recognised by its marker). `migrate` never forces: a skill or hook that is not backlog's is reported as `left untouched`, with the hint
-(`backlog init --force-skill` for the skill), and this alone does not make the exit status non-zero. A file that is missing
-for a feature recorded `true` is created, as `init` would. The plan lists each file next to the config and the entries
-(`skill: update .claude/skills/backlog/SKILL.md`, `skill: create .claude/rules/backlog.md`), `-r` adds a
-`files` array with `feature`, `status` (`up_to_date`, `update`, `left_untouched`, `create`), `path` and an
-optional `note`, and `--dry-run`
-writes none of it. The data is migrated first, then the files; skipped entries do not stop the files, but the exit status
-stays non-zero for them. `--no-files` restricts the run to the schema. The Claude Code hooks in `.claude/settings.json`
-are not part of this: they are merged into a JSON file the user owns, so they stay with `backlog init`.
+When entries were skipped, the run ends with `finished with N skipped entries` and one hint, and the exit status is 1.
+
+### Refreshing the managed files
+
+`migrate` also refreshes the files `backlog init` manages, so an update of the binary needs no separate `init`. Only the
+features recorded `true` in the config's `[install]` table are considered:
+
+- the skill and the rule (`.claude/skills/backlog/SKILL.md`, `.claude/rules/backlog.md`), recognised by their
+  `managed by backlog init` marker;
+- the git `pre-commit` hook, recognised by its marker line;
+- the hooks backlog put in `.claude/settings.json`, and only those entries: other keys and other hooks are never touched,
+  and a backlog entry with an old matcher gets the current one.
+
+The skill, the rule and the git hook carry a version stamp line (`<!-- backlog-version: X.Y.Z -->`, `# backlog-version: X.Y.Z`
+in the hook). The comparison with the text this binary would write ignores the stamp and the line endings, so:
+
+| State | What happens |
+|---|---|
+| same text, any stamp | `up_to_date`: a release bump alone changes nothing, and a CRLF checkout (`core.autocrlf`) does not warn |
+| different text, older or no stamp | `update`: rewritten, keeping the file's line endings |
+| different text, stamped by a newer binary | `left_untouched` (`written by backlog X, newer than this binary`) |
+| different text, stamp equal to this binary's | `modified` (`locally modified; ... restores it`): left alone, `backlog init --force-skill` restores a skill or rule, `backlog init` the hook |
+| not backlog's own, or a symlink | `left_untouched`, with the reason |
+| missing, feature recorded `true` | `create`, as `init` would |
+
+`migrate` never forces. `left_untouched` and `modified` do not make the exit status non-zero; `check` warns about
+`update` and `modified`, and stays silent about `up_to_date` and a file written by a newer binary. Writing a stamped file
+raises `min_version` to the running binary. The plan lists each file next to the config and the entries (`skill: update
+.claude/skills/backlog/SKILL.md`, `skill: create .claude/rules/backlog.md`), `-r` adds a `files` array with `feature`
+(`skill`, `git_hook`, `claude_hook`), `status` (`up_to_date`, `update`, `left_untouched`, `modified`, `create`), `path` and
+an optional `note`, and `--dry-run` writes none of it. The data is migrated first, then the files; skipped entries do not
+stop the files, but the exit status stays non-zero for them. `--no-files` restricts the run to the schema.
 
 `migrate` works with or without the `legacy-migrate` cargo feature; the feature only adds the NUON step described next.
 
@@ -580,7 +741,7 @@ upgrade above then runs in the same invocation, so a NUON repository ends on the
   `backlog init` installs the hooks and the skill (and refreshes them after an update), and `backlog migrate` does the
   one-time conversion, including the legacy pin refs.
 - `.config.toml` can set `min_version`; an older binary refuses to run and says to `backlog self update`.
-- `BACKLOG_PATH` is the only environment variable (it replaces `BACKLOG_NU_PATH`); the hooks call `backlog` from `PATH`
+- `BACKLOG_PATH` is the only environment variable that selects the backlog (it replaces `BACKLOG_NU_PATH`); the hooks call `backlog` from `PATH`
   and fail open when it is missing.
 - Nothing is vendored into the repository any more: no subtree, no `tools/backlog-nu`.
 
@@ -604,6 +765,7 @@ this binary, comparing parsed outputs, rendered text, exit codes and git refs. 5
 | Claude `post` (once-only advice, session state) and git pre-commit hook | 4 | identical |
 | `BACKLOG_PATH`, upward discovery | 4 | identical |
 
+The Claude guard row measured the guard of that release; the guard has since been rewritten (see "Claude Code hooks").
 Deliberate differences: messages say `backlog` instead of `just backlog`; `edit` prints `edited <id>`; `-r` is JSON;
 the dates in `list`/`show` use each instant's real UTC offset (Nushell applies today's offset, so 23 of the 196 entries
 list one day earlier there); a note is truncated at a character boundary. See `docs/design.md`.

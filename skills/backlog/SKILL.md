@@ -9,17 +9,20 @@ description: Use the project backlog (the backlog command line). Use when you fi
 
 `backlog/` lists work to do: one sealed `<id>.toml` file per entry. Every entry cites code locations and pins
 the commit it was written against. Run every operation through the `backlog` command; never edit, move or delete an
-entry file yourself.
+entry file yourself. The seal is an integrity checksum that catches changes made outside the tool; it is not a security
+boundary, so the rule is yours to keep.
 
 ## Invoking it
 
-Run `backlog <command>` from anywhere inside the repository. The backlog directory is the first `backlog/` directory
-holding a `.config.toml` found upward from the current directory, or `$BACKLOG_PATH` when set.
+Run `backlog <command>` from anywhere inside the repository. The backlog directory is `$BACKLOG_PATH` when set;
+otherwise it is found by walking up from the current directory: at each level a `.backlog.toml` pointer file, then
+`backlog/.config.toml`, stopping at the repository root.
 
 - `backlog: command not found`: the binary is not installed. Tell the user; do not work around it by editing entry
   files. The install line is `curl -fsSL https://raw.githubusercontent.com/gaetschwartz/backlog/develop/install.sh | sh`.
-- `this repository requires backlog X or later`: the binary is too old. Run `backlog self update` (it needs no root and
-  replaces only the binary), or tell the user to.
+- `no backlog found from <dir>`: this repository has none (or you are outside it). Tell the user; `backlog init` is theirs to run.
+- `this repository requires backlog X or later`, or an entry on a newer schema (`run backlog self update`): the binary is
+  too old. Run `backlog self update` (it needs no root and replaces only the binary), or tell the user to.
 
 ## When to use it
 
@@ -35,7 +38,7 @@ holding a `.config.toml` found upward from the current directory, or `$BACKLOG_P
 ## Commands
 
 ```
-backlog create [--tags A,B] [--no-infer] --priority N [--blocked-by IDS] "note" path[:start[-end]]...
+backlog create [--tags A,B] [--no-infer] [--allow-duplicate] --priority N [--blocked-by IDS] "note" path[:start[-end]]...
 backlog edit ID [--tags A,B] [--priority N] [--note TEXT] [--blocked-by IDS] [LOCATION...]
 backlog list [-n N] [-s FIELDS] [--priority 1,2] [--tag a,b] [--commit SHA] [--since D] [--until D] [--path TEXT]
              [--glob PATTERN,...] [--resolved | --all | --ready | --blocked] [-r]
@@ -44,20 +47,37 @@ backlog show ID [-A N] [-B N] [-C N] [--now] [-r]
 backlog locate ID... [-r]
 backlog resolve ID... [--note TEXT]
 backlog reopen ID...
-backlog rm ID...
+backlog rm [--force] ID...
 backlog tags [-r]
 backlog tags --of PATH... [-r]
+backlog tags rename OLD NEW
 backlog check [--staged] [-r]
+backlog repin [ID...] [--dry]
 backlog repair-refs [--dry]
 backlog gc-refs [--dry]
 ```
 
 - A note or query that starts with a dash goes after a double dash: `backlog create --tags ui --priority 2 -- "- note" README.md`.
-- `create` prints the new id. At least one location is required. A location is `path[:start[-end]]` relative to the
-  repository root; `create` refuses a missing path, a range past the end of the file at `HEAD`, and line numbers on a file
-  with uncommitted changes (cite the bare path, or commit first).
-- `edit` changes only the fields given; locations given as arguments replace the whole list and re-pin the entry to
-  `HEAD`. `--blocked-by ""` clears the list. `--tags` replaces the whole tag set.
+  `search` joins several words: `backlog search lock timeout`.
+- **Ids** may be given in any case and as a unique prefix of at least 3 characters (`backlog show a1b`); output uses the canonical id.
+- `create` prints the new id. At least one location is required. A location is `path[:start[-end]]`; `./x`, backslashes,
+  absolute paths inside the repository and paths relative to the current directory all work, and the stored form is
+  repository-relative (`location: <stored>` on stderr when it was rewritten). `create` refuses a missing path and a range
+  past the end of the file at `HEAD`.
+- **Cite committed lines.** In a file with uncommitted changes, lines inside unchanged text are accepted and stored at their
+  `HEAD` numbers (`location: f.rs:12-14 (lines 10-12 at HEAD)`); lines that touch uncommitted text are refused, and so is a
+  new or untracked file (`not committed yet`). Cite unchanged lines or the bare path, or commit first. A defect in code
+  you are writing right now is fixed, not recorded.
+- `create` refuses a note and locations identical to an open entry's (`already recorded as <id>`); pass `--allow-duplicate`
+  only when it really is a second problem. `note: open entries already cite ...` on stderr lists entries that overlap the
+  new locations: read them and `edit` the existing one instead if it is the same problem.
+- `edit` changes only the fields given; locations given as arguments replace the whole list and re-pin the entry.
+  `--blocked-by ""` clears the list. `--tags` replaces the whole tag set.
+- **Pins.** Entries pin a commit. When the repository has remote branches and `HEAD` is on none of them, `create` and
+  `edit` pin the merge-base if the cited files are identical there, else `HEAD` with `note: pinned to <sha>, which is not
+  on any remote branch; run backlog repin after it is merged`. Run `backlog repin` (or `repin <id>`; `--dry` previews)
+  once the work is merged, or when `check` or `show` says to. It follows moved lines; an entry it reports as needing a manual
+  edit is fixed with the `backlog edit <id> <locations>` command it prints, after you check the lines at `HEAD`.
 - `list` and `search` sort with `-s` (`priority`, `added`, `id`; a `-` prefix reverses; default `priority,added`).
   `-r` prints JSON for filtering: `backlog list -r | jq '.[] | select(.priority == 1)'`.
 - `list` and `search` show open entries only. `--resolved` shows only resolved ones, `--all` both. `--ready` lists open
@@ -65,12 +85,13 @@ backlog gc-refs [--dry]
   entries only and cannot be combined with `--resolved` or `--all`. A resolved blocker does not block.
 - `resolve` marks entries resolved (several ids at once; each is reported, a failure on one does not stop the others),
   records the time and `HEAD`, and keeps the note sealed with the entry. Resolving a resolved entry is a no-op notice.
-  `reopen` undoes it. `show` prints the resolution and `blocks:` (the entries that list this one in `blocked_by`).
-- `backlog tags` lists the allowed tags (a closed set, or free names of lowercase letters, digits, `_` and `-`) and how many an entry needs; `create` adds the tags whose globs match any location to the `--tags` you pass (`--no-infer` disables that) and fails when too few remain or a name is outside the set. A tag with globs expects at least one location inside them (`out_of_scope`: `allow`, `warn`, or `deny`, which refuses); `check` only warns about it. `list` and `search` take `--glob 'dir/**,*.rs'` to filter by location path. `--priority` is an integer from 1 (highest) to 5.
+  `reopen` undoes it. `show` prints the resolution (with the commit that recorded it) and `blocks:` (the entries that list this one in `blocked_by`).
+- `backlog tags` lists the allowed tags (a closed set, or free names of lowercase letters, digits, `_` and `-`) and how many an entry needs; `create` adds the tags whose globs match any location to the `--tags` you pass (`--no-infer` disables that) and fails when too few remain or a new name is outside the set. A tag with globs expects at least one location inside them (`out_of_scope`: `allow`, `warn`, or `deny`, which refuses); `check` only warns about it. A tag that has left the vocabulary stays valid on old entries (`resolve`, `reopen` and other edits still work; `check` warns). `backlog tags rename OLD NEW` renames it in the vocabulary and on every entry. `list` and `search` take `--glob 'dir/**,*.rs'` to filter by location path. `--priority` is an integer from 1 (highest) to 5.
 - `backlog self update`, `backlog init` and `backlog migrate` change the installation or the repository setup; run them
   only when the user asks. `migrate` is the only tool that re-seals entries on a schema upgrade: never recompute or
-  hand-edit a seal, and never "fix" an old schema yourself. `migrate` also refreshes the managed skill, rule and git
-  hook (never a file that is not backlog's own); `check` warns when they are out of date, and the user runs `migrate`.
+  hand-edit a seal, and never "fix" an old schema yourself. `migrate` also refreshes the managed skill, rule, git hook and
+  Claude Code hooks (never a file that is not backlog's own, or that was edited locally); `check` warns when they are
+  out of date, and the user runs `migrate`.
 
 ## What you may add
 
@@ -89,7 +110,8 @@ Write one entry per problem. The note says what is wrong and what it costs. Cite
 - **Resolve an entry the moment it is done** (`backlog resolve <id> --note "..."`). Do not tick it, strike it through,
   edit its note to say "done" or delete it: resolving keeps the history and hides it from the default `list`.
 - `backlog rm <id>` only removes an entry recorded by mistake or that turns out to be wrong; say so in your report. `rm`
-  warns when other entries still list it in `blocked_by`: fix those with `backlog edit <id> --blocked-by ...`.
+  warns when other entries still list it in `blocked_by`: fix those with `backlog edit <id> --blocked-by ...`. `rm`
+  refuses a file that does not parse; `rm --force <id>` deletes it, so name the file to the user before using it.
 - `edit --blocked-by` refuses a dependency cycle and names the blocker to drop; `check` still reports cycles from hand edits or concurrent edits as errors.
 - Rewrite an entry that is only partly fixed so it describes just what remains (`backlog edit <id> --note "..."`).
   Passing locations replaces the whole list.
@@ -97,10 +119,10 @@ Write one entry per problem. The note says what is wrong and what it costs. Cite
 
 ## Never
 
-- Create, edit, move or delete a file under `backlog/` by hand, with any tool. A hook denies the edit tools and a
-  pre-commit hook rejects a broken entry.
-- Read, copy or recompute a seal.
-- Run `backlog edit <id> --adopt` unless the user asks. It re-accepts a file the user edited by hand.
+- Create, edit, move or delete a file under `backlog/` by hand, with any tool. A hook denies the edit tools and shell
+  commands that write an entry file, and a pre-commit hook rejects a broken entry. Never use `git commit --no-verify` to get past that hook.
+- Copy or recompute a seal.
+- Run `backlog edit <id> --adopt` or `backlog migrate` unless the user asks. They re-seal entries; the hook asks the user to approve them.
 
 ## Recovering
 
@@ -109,11 +131,17 @@ it never blocks a command, and the command line keeps working.
 
 | Message | Meaning and fix |
 |---|---|
-| `seal: does not match` | The entry file was changed outside the tool. `git restore <file>`, then redo the change with `backlog create` or `edit`. Never adopt unless the user asks. |
+| `seal: does not match`, ` [SEAL MISMATCH]` in `list`, a `WARNING` line in `show` | The entry file was changed outside the tool; what it shows is unverified. `git restore <file>`, then redo the change with `backlog create` or `edit`. Never adopt unless the user asks. |
+| a merge conflict in an entry (`unresolved merge conflict`; `show`, `edit`, `resolve` and `repin` refuse it; `list` skips it) | Take one side with `git checkout --ours <file>` or `--theirs <file>`, `git add <file>`, then re-apply the other side's change with `backlog edit <id>`. |
+| `<id> was removed on one side and edited on the other` | Keep it with `git add <file>`, or drop it with `backlog rm <id>` and then `git add <file>` to stage the deletion. |
 | `the entry file ... is missing but this branch tracks it` | The file was deleted by hand while its pin refs still exist. `git restore <file>`. |
 | `this checkout deletes entry ... pin refs are kept` or `the staged change deletes entry ...` (warning) | A `backlog rm` removed an entry that another branch or worktree still pins. Nothing is wrong: commit the deletion. `backlog gc-refs` drops the refs later. |
-| `no pin ref ...` (warning) | A fresh clone or CI has no pin refs. `backlog repair-refs` recreates them for this checkout. |
+| `pin refs: N entries have no local pin ref` (warning) | A fresh clone or CI has no pin refs. `backlog repair-refs` recreates them for this checkout. |
+| `pins: ... not in this clone` or `... on no remote branch` (warning) | `backlog repin` (`--dry` previews). Entries it cannot re-pin alone print the `backlog edit <id> <locations>` to run once you have checked the lines at `HEAD`. |
+| `pin ref ... points to ..., not to the commit it names` | `backlog repair-refs` repoints it. |
+| `tag "x" is no longer in the configured tags` (warning) | The vocabulary dropped the tag. Nothing breaks; to move entries to another tag, `backlog tags rename x NEW`. |
 | `N entries on schema 1, run backlog migrate` (warning) | Some entries are on an older schema. Reading works; changing an entry upgrades just that file. Tell the user; `backlog migrate` (`--dry-run` previews it) is theirs to run, and entries it skips (the seal does not verify, or the upgrade would be an invalid entry) are theirs to review. `resolve` and `reopen` refuse an invalid entry and name the problems; fix it with `backlog edit`. |
+| `skill: ... is out of date`, `... is locally modified`, `git hook: not installed in this clone` (warning) | Managed files need a refresh. Tell the user; `backlog migrate` is theirs to run (`backlog init --force-skill` restores a locally modified skill). |
 | `legacy pin ref` | The repository still has refs from the Nushell tool. Tell the user to run `backlog migrate` once. |
 | `not an entry file` or `symlink` | A stray or linked file sits in the backlog directory. Name it to the user instead of deleting it; the user decides. |
 | `blocked_by: dependency cycle a -> b -> a` | Entries block each other. Break the loop with `backlog edit <id> --blocked-by ...`. |
