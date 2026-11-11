@@ -43,6 +43,11 @@ macro_rules! named_enum {
 
 pub(crate) use named_enum;
 
+pub mod backlogs;
+pub mod powershell;
+
+use backlogs::Backlogs;
+
 pub const PROGRAM_NAME: &str = "backlog";
 const LEGACY_RUNNER: &str = "just";
 const GLOB_CHARS: [char; 4] = ['*', '?', '[', '{'];
@@ -53,10 +58,11 @@ const REDIRECT_PATTERN: &str = r"^(?:\d*|&)>>?\|?(.*)$";
 const IN_PLACE_PATTERN: &str = r"^(-[A-Za-z]*i|--in-place)";
 const ASSIGNMENT_PATTERN: &str = r"^\w+=";
 const SHELL_COMMAND_FLAG_PATTERN: &str = r"^-[A-Za-z]*c$";
-const INTERPRETER_CODE_FLAG_PATTERN: &str = r"^-[A-Za-z]*[ce]$";
+const INTERPRETER_CODE_FLAG_PATTERN: &str = r"^(?:-[A-Za-z]*[ce]|--eval)$";
 const SHELL_CONTROL_PATTERN: &str = r"[;&|<>`\n\\]|\$\(";
 const QUOTED_PATTERN: &str = r#""[^"]*"|\x27[^\x27]*\x27"#;
-const SCRIPT_MUTATION_PATTERN: &str = r#"(\b(rm|mv|cp|tee|truncate|unlink|dd|install|ln|sed|shred|save|write|remove|rename|replace|delete|rmtree|system)\b|shutil|open\([^)]*[\x27"][wax]|>)"#;
+const SCRIPT_MUTATION_PATTERN: &str = r#"(?i)(\b(rm|mv|cp|tee|truncate|unlink|dd|install|ln|sed|shred|save|remove|replace|delete|rmtree|system)\b|write|append|rename|copyfile|truncate|unlink|rmsync|shutil|open\([^)]*[\x27"][wax]|>)"#;
+const POWERSHELL_LAUNCH_PATTERN: &str = r"(?i)\b(?:powershell|pwsh)(?:\.exe)?\s";
 
 named_enum! {
     pub enum Verb {
@@ -88,6 +94,9 @@ named_enum! {
         Node = "node",
         Php = "php",
         Awk = "awk",
+        Powershell = "powershell",
+        Pwsh = "pwsh",
+        Cmd = "cmd",
     }
 }
 
@@ -107,6 +116,10 @@ impl Verb {
                 | Self::Install
                 | Self::Ln
         )
+    }
+
+    pub fn is_powershell(self) -> bool {
+        matches!(self, Self::Powershell | Self::Pwsh)
     }
 
     pub fn is_shell(self) -> bool {
@@ -167,6 +180,8 @@ pub enum DeniedVerb {
     Script(Verb),
     Redirect,
     InterpreterScript,
+    Cmdlet,
+    EncodedCommand,
 }
 
 impl fmt::Display for DeniedVerb {
@@ -178,20 +193,63 @@ impl fmt::Display for DeniedVerb {
             Self::Script(verb) => write!(f, "{verb} script"),
             Self::Redirect => f.write_str("a redirect into an entry file"),
             Self::InterpreterScript => f.write_str("interpreter script"),
+            Self::Cmdlet => f.write_str("PowerShell command"),
+            Self::EncodedCommand => f.write_str("encoded PowerShell command"),
+        }
+    }
+}
+
+named_enum! {
+    pub enum ResealSubcommand {
+        Edit = "edit",
+        Migrate = "migrate",
+    }
+}
+
+const ADOPT_FLAG: &str = "--adopt";
+const EXECUTABLE_SUFFIX: &str = ".exe";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reseal {
+    Adopt,
+    Migrate,
+}
+
+impl Reseal {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Adopt => {
+                "backlog edit <id> --adopt re-seals a hand-edited entry; only the user approves this"
+            }
+            Self::Migrate => {
+                "backlog migrate re-seals every entry it upgrades; only the user approves this"
+            }
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BashVerdict {
-    pub verb: Option<DeniedVerb>,
+pub enum Verdict {
+    Allow,
+    Deny(DeniedVerb),
+    Ask(Reseal),
 }
 
-impl BashVerdict {
-    const ALLOWED: Self = Self { verb: None };
+impl Verdict {
+    pub fn or(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Deny(_), Self::Deny(_) | Self::Ask(_) | Self::Allow) => self,
+            (Self::Ask(_) | Self::Allow, Self::Deny(_)) => other,
+            (Self::Ask(_), Self::Ask(_) | Self::Allow) => self,
+            (Self::Allow, Self::Ask(_) | Self::Allow) => other,
+        }
+    }
 
-    pub fn deny(&self) -> bool {
-        self.verb.is_some()
+    pub fn denied_verb(self) -> Option<DeniedVerb> {
+        match self {
+            Self::Deny(verb) => Some(verb),
+            Self::Allow | Self::Ask(_) => None,
+        }
     }
 }
 
@@ -214,6 +272,7 @@ static INTERPRETER_CODE_FLAG: LazyLock<Regex> =
 static SHELL_CONTROL: LazyLock<Regex> = LazyLock::new(|| compile(SHELL_CONTROL_PATTERN));
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| compile(QUOTED_PATTERN));
 static SCRIPT_MUTATION: LazyLock<Regex> = LazyLock::new(|| compile(SCRIPT_MUTATION_PATTERN));
+static POWERSHELL_LAUNCH: LazyLock<Regex> = LazyLock::new(|| compile(POWERSHELL_LAUNCH_PATTERN));
 static WRAPPED_SHELL: LazyLock<Regex> = LazyLock::new(|| {
     let shells = alternation(Verb::ALL.iter().copied().filter(|verb| verb.is_shell()));
     compile(&format!(
@@ -279,8 +338,26 @@ fn resolve_existing(path: Utf8PathBuf) -> Utf8PathBuf {
     }
 }
 
+fn msys_drive_path(token: &str) -> Option<String> {
+    let rest = token.strip_prefix('/')?;
+    let mut chars = rest.chars();
+    let letter = chars.next().filter(char::is_ascii_alphabetic)?;
+    let tail = chars.as_str();
+    if tail.is_empty() {
+        Some(format!("{}:/", letter.to_ascii_uppercase()))
+    } else {
+        tail.starts_with('/')
+            .then(|| format!("{}:{tail}", letter.to_ascii_uppercase()))
+    }
+}
+
 pub fn real_path(cwd: &Utf8Path, token: &str) -> Utf8PathBuf {
-    let token_path = Utf8Path::new(token);
+    let drive_form = if cfg!(windows) {
+        msys_drive_path(token)
+    } else {
+        None
+    };
+    let token_path = Utf8Path::new(drive_form.as_deref().unwrap_or(token));
     let joined: Cow<'_, Utf8Path> = if token_path.is_absolute() {
         Cow::Borrowed(token_path)
     } else {
@@ -315,16 +392,44 @@ fn entry_shaped(name: &str) -> bool {
     is_entry_name(name) || has_glob_chars(name)
 }
 
-pub fn is_entry_path(dir: &Utf8Path, path: &Utf8Path) -> bool {
-    path.parent() == Some(dir) && path.file_name().is_some_and(is_entry_name)
-}
-
-fn targets_entry(dir: &Utf8Path, cwd: &Utf8Path, token: &str) -> bool {
+fn targets_entry(backlogs: &Backlogs, cwd: &Utf8Path, token: &str) -> bool {
     if token.is_empty() || token.starts_with('-') || token.contains('$') {
         return false;
     }
-    let path = real_path(cwd, token);
-    path == dir || (path.parent() == Some(dir) && path.file_name().is_some_and(entry_shaped))
+    backlogs.targets(&real_path(cwd, token))
+}
+
+fn program_name(word: &str) -> String {
+    let name = Utf8Path::new(word.trim_start_matches('\\'))
+        .file_name()
+        .unwrap_or("")
+        .to_lowercase();
+    match name.strip_suffix(EXECUTABLE_SUFFIX) {
+        Some(stem) => stem.to_owned(),
+        None => name,
+    }
+}
+
+fn reseal_of(words: &[Cow<'_, str>]) -> Option<Reseal> {
+    let (first, rest) = words.split_first()?;
+    let mut program = program_name(first);
+    let mut rest = rest;
+    if program == LEGACY_RUNNER {
+        let (runner_target, tail) = rest.split_first()?;
+        program = program_name(runner_target);
+        rest = tail;
+    }
+    if program != PROGRAM_NAME {
+        return None;
+    }
+    let subcommand = rest.iter().find(|arg| !arg.starts_with('-'))?;
+    match ResealSubcommand::parse(subcommand)? {
+        ResealSubcommand::Edit => rest
+            .iter()
+            .any(|arg| arg == ADOPT_FLAG)
+            .then_some(Reseal::Adopt),
+        ResealSubcommand::Migrate => Some(Reseal::Migrate),
+    }
 }
 
 fn strip_quote_chars(token: &str) -> Cow<'_, str> {
@@ -376,15 +481,6 @@ fn redirect_targets<'w>(words: &'w [Cow<'_, str>]) -> impl Iterator<Item = &'w s
         .filter(|target| !target.starts_with('&'))
 }
 
-fn mentions_backlog(text: &str, dir: &Utf8Path) -> bool {
-    if text.contains(dir.as_str()) {
-        return true;
-    }
-    let name = regex::escape(dir.file_name().unwrap_or(""));
-    Regex::new(&format!(r#"(^|[\s"\x27=/]){name}([/\s"\x27*]|$)"#))
-        .is_ok_and(|pattern| pattern.is_match(text))
-}
-
 fn join_words(words: &[Cow<'_, str>]) -> String {
     words
         .iter()
@@ -393,15 +489,15 @@ fn join_words(words: &[Cow<'_, str>]) -> String {
         .join(" ")
 }
 
-struct Scan<'a> {
-    dir: &'a Utf8Path,
-    cwd: &'a Utf8Path,
-    whole: &'a str,
+pub(crate) struct Scan<'a> {
+    pub(crate) backlogs: &'a Backlogs,
+    pub(crate) cwd: &'a Utf8Path,
+    pub(crate) whole: &'a str,
 }
 
 impl Scan<'_> {
     fn targets_entry(&self, token: &str) -> bool {
-        targets_entry(self.dir, self.cwd, token)
+        targets_entry(self.backlogs, self.cwd, token)
     }
 
     fn any_target(&self, args: &[Cow<'_, str>]) -> bool {
@@ -414,46 +510,78 @@ impl Scan<'_> {
             .is_some_and(|operand| self.targets_entry(operand))
     }
 
-    fn verdict_for(&self, verb: Verb, args: &[Cow<'_, str>]) -> Option<DeniedVerb> {
+    fn deny_if(hit: bool, verb: DeniedVerb) -> Verdict {
+        if hit {
+            Verdict::Deny(verb)
+        } else {
+            Verdict::Allow
+        }
+    }
+
+    pub(crate) fn verdict_for(&self, verb: Verb, args: &[Cow<'_, str>]) -> Verdict {
         match verb {
             Verb::Rm | Verb::Mv | Verb::Tee | Verb::Truncate | Verb::Unlink | Verb::Shred => {
-                self.any_target(args).then_some(DeniedVerb::Command(verb))
+                Self::deny_if(self.any_target(args), DeniedVerb::Command(verb))
             }
             Verb::Git => {
-                let subcommand = args
+                let Some(subcommand) = args
                     .iter()
                     .find(|arg| !arg.starts_with('-'))
-                    .and_then(|arg| GitSubcommand::parse(arg))?;
-                self.any_target(args).then_some(DeniedVerb::Git(subcommand))
+                    .and_then(|arg| GitSubcommand::parse(arg))
+                else {
+                    return Verdict::Allow;
+                };
+                Self::deny_if(self.any_target(args), DeniedVerb::Git(subcommand))
             }
-            Verb::Cp | Verb::Install | Verb::Ln => self
-                .last_operand_targets(args)
-                .then_some(DeniedVerb::Command(verb)),
-            Verb::Dd => args
-                .iter()
-                .any(|arg| {
+            Verb::Cp | Verb::Install | Verb::Ln => {
+                Self::deny_if(self.last_operand_targets(args), DeniedVerb::Command(verb))
+            }
+            Verb::Dd => Self::deny_if(
+                args.iter().any(|arg| {
                     arg.strip_prefix("of=")
                         .is_some_and(|output| self.targets_entry(output))
-                })
-                .then_some(DeniedVerb::Command(verb)),
-            Verb::Sed | Verb::Perl => (args.iter().any(|arg| IN_PLACE.is_match(arg))
-                && self.any_target(args))
-            .then_some(DeniedVerb::InPlace(verb)),
-            Verb::Find => (self.any_target(args)
-                && args.iter().any(|arg| FindAction::parse(arg).is_some()))
-            .then_some(DeniedVerb::Command(verb)),
-            Verb::Xargs => (args
-                .iter()
-                .any(|arg| Verb::parse(arg).is_some_and(Verb::is_mutating))
-                && mentions_backlog(self.whole, self.dir))
-            .then_some(DeniedVerb::Command(verb)),
-            Verb::Eval => classify_bash(&join_words(args), self.cwd, self.dir).verb,
+                }),
+                DeniedVerb::Command(verb),
+            ),
+            Verb::Sed | Verb::Perl => Self::deny_if(
+                args.iter().any(|arg| IN_PLACE.is_match(arg)) && self.any_target(args),
+                DeniedVerb::InPlace(verb),
+            ),
+            Verb::Find => Self::deny_if(
+                self.any_target(args) && args.iter().any(|arg| FindAction::parse(arg).is_some()),
+                DeniedVerb::Command(verb),
+            ),
+            Verb::Xargs => Self::deny_if(
+                args.iter()
+                    .any(|arg| Verb::parse(arg).is_some_and(Verb::is_mutating))
+                    && self.backlogs.mentioned_in(self.whole),
+                DeniedVerb::Command(verb),
+            ),
+            Verb::Eval => classify_bash(&join_words(args), self.cwd, self.backlogs),
             Verb::Sh | Verb::Bash | Verb::Zsh | Verb::Dash | Verb::Ksh => {
-                let flag_at = args
-                    .iter()
-                    .position(|arg| SHELL_COMMAND_FLAG.is_match(arg))?;
+                let Some(flag_at) = args.iter().position(|arg| SHELL_COMMAND_FLAG.is_match(arg))
+                else {
+                    return Verdict::Allow;
+                };
                 let inner = args.get(flag_at + 1).map_or("", |word| &**word);
-                classify_bash(inner, self.cwd, self.dir).verb
+                classify_bash(inner, self.cwd, self.backlogs)
+            }
+            Verb::Powershell | Verb::Pwsh => {
+                powershell::invocation_verdict(args, self.cwd, self.backlogs)
+            }
+            Verb::Cmd => {
+                let Some(flag_at) = args.iter().position(|arg| {
+                    arg.eq_ignore_ascii_case("/c") || arg.eq_ignore_ascii_case("/k")
+                }) else {
+                    return Verdict::Allow;
+                };
+                let inner = args
+                    .iter()
+                    .skip(flag_at + 1)
+                    .map(|word| &**word)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                powershell::classify(&inner, self.cwd, self.backlogs)
             }
             Verb::Nu
             | Verb::Python
@@ -463,23 +591,31 @@ impl Scan<'_> {
             | Verb::Php
             | Verb::Awk => {
                 if !args.iter().any(|arg| INTERPRETER_CODE_FLAG.is_match(arg)) {
-                    return None;
+                    return Verdict::Allow;
                 }
                 let code = join_words(args);
-                (mentions_backlog(&code, self.dir) && SCRIPT_MUTATION.is_match(&code))
-                    .then_some(DeniedVerb::Script(verb))
+                Self::deny_if(
+                    self.backlogs.mentioned_in(&code) && SCRIPT_MUTATION.is_match(&code),
+                    DeniedVerb::Script(verb),
+                )
             }
         }
     }
 
-    fn segment_verdict(&self, words: &[Cow<'_, str>]) -> Option<DeniedVerb> {
+    fn segment_verdict(&self, words: &[Cow<'_, str>]) -> Verdict {
         if redirect_targets(words).any(|target| self.targets_entry(target)) {
-            return Some(DeniedVerb::Redirect);
+            return Verdict::Deny(DeniedVerb::Redirect);
         }
         let command = strip_prefix(words);
-        let first = command.first()?;
-        let name = Utf8Path::new(first.trim_start_matches('\\')).file_name()?;
-        self.verdict_for(Verb::parse(name)?, &command[1..])
+        let reseal = reseal_of(command).map_or(Verdict::Allow, Verdict::Ask);
+        let by_verb = command
+            .first()
+            .map(|first| program_name(first))
+            .and_then(|name| Verb::parse(&name))
+            .map_or(Verdict::Allow, |verb| {
+                self.verdict_for(verb, command.get(1..).unwrap_or(&[]))
+            });
+        by_verb.or(reseal)
     }
 }
 
@@ -519,21 +655,36 @@ fn expand_vars<'a>(word: Cow<'a, str>, variables: &[Variable]) -> Cow<'a, str> {
     })
 }
 
-fn whole_command_verdict(command: &str, cwd: &Utf8Path, dir: &Utf8Path) -> Option<DeniedVerb> {
-    let wrapped = WRAPPED_SHELL.captures_iter(command).find_map(|captures| {
-        let inner = captures
-            .get(1)
-            .or_else(|| captures.get(2))
-            .map_or("", |found| found.as_str());
-        classify_bash(inner, cwd, dir).verb
-    });
-    if wrapped.is_some() {
-        return wrapped;
-    }
-    (WRAPPED_INTERPRETER.is_match(command)
-        && mentions_backlog(command, dir)
-        && SCRIPT_MUTATION.is_match(command))
-    .then_some(DeniedVerb::InterpreterScript)
+fn whole_command_verdict(command: &str, cwd: &Utf8Path, backlogs: &Backlogs) -> Verdict {
+    let wrapped = WRAPPED_SHELL
+        .captures_iter(command)
+        .map(|captures| {
+            let inner = captures
+                .get(1)
+                .or_else(|| captures.get(2))
+                .map_or("", |found| found.as_str());
+            classify_bash(inner, cwd, backlogs)
+        })
+        .fold(Verdict::Allow, Verdict::or);
+    let launched = POWERSHELL_LAUNCH
+        .find_iter(command)
+        .map(|found| {
+            powershell::wrapped_invocation_verdict(
+                command.get(found.end()..).unwrap_or(""),
+                cwd,
+                backlogs,
+            )
+        })
+        .fold(Verdict::Allow, Verdict::or);
+    let scripted = if WRAPPED_INTERPRETER.is_match(command)
+        && backlogs.mentioned_in(command)
+        && SCRIPT_MUTATION.is_match(command)
+    {
+        Verdict::Deny(DeniedVerb::InterpreterScript)
+    } else {
+        Verdict::Allow
+    };
+    wrapped.or(launched).or(scripted)
 }
 
 fn is_backlog_recipe(command: &str) -> bool {
@@ -543,16 +694,17 @@ fn is_backlog_recipe(command: &str) -> bool {
         && !command.contains("$(")
 }
 
-pub fn classify_bash(command: &str, cwd: &Utf8Path, dir: &Utf8Path) -> BashVerdict {
+pub fn classify_bash(command: &str, cwd: &Utf8Path, backlogs: &Backlogs) -> Verdict {
     if is_backlog_recipe(command) {
-        return BashVerdict::ALLOWED;
+        return reseal_of(strip_prefix(&tokens(command))).map_or(Verdict::Allow, Verdict::Ask);
     }
-    if let Some(verb) = whole_command_verdict(command, cwd, dir) {
-        return BashVerdict { verb: Some(verb) };
+    let whole = whole_command_verdict(command, cwd, backlogs);
+    if matches!(whole, Verdict::Deny(_)) {
+        return whole;
     }
     let mut where_now = cwd.to_path_buf();
     let mut variables: Vec<Variable> = Vec::new();
-    let mut first_verdict = None;
+    let mut verdict = whole;
     let normalised = if command.contains(">|") {
         Cow::Owned(command.replace(">|", ">"))
     } else {
@@ -574,22 +726,23 @@ pub fn classify_bash(command: &str, cwd: &Utf8Path, dir: &Utf8Path) -> BashVerdi
             continue;
         }
         let stripped = strip_prefix(&words);
-        if stripped.len() > 1 && stripped[0] == "cd" {
-            where_now = real_path(&where_now, &stripped[1]);
+        if stripped.len() > 1 && stripped.first().is_some_and(|word| &**word == "cd") {
+            if let Some(target) = stripped.get(1) {
+                where_now = real_path(&where_now, target);
+            }
             continue;
         }
-        if first_verdict.is_none() {
-            let scan = Scan {
-                dir,
-                cwd: &where_now,
-                whole: command,
-            };
-            first_verdict = scan.segment_verdict(&words);
+        let scan = Scan {
+            backlogs,
+            cwd: &where_now,
+            whole: command,
+        };
+        verdict = verdict.or(scan.segment_verdict(&words));
+        if matches!(verdict, Verdict::Deny(_)) {
+            return verdict;
         }
     }
-    BashVerdict {
-        verb: first_verdict,
-    }
+    verdict
 }
 
 fn glob_may_match(glob: &str, dir_relative: &str) -> bool {
@@ -644,7 +797,7 @@ pub fn scope_includes_entries(
             relative_path
         },
     );
-    if is_entry_path(dir, &scope) {
+    if Backlogs::at(dir).is_entry(&scope) {
         return true;
     }
     let Some(from_scope) = relative_remainder(dir, &scope) else {

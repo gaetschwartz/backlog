@@ -174,7 +174,7 @@ fn no_backlog_outside_a_repository_says_so() {
 
 fn hook_run(dir: &Path, hook: &str) -> Output {
     let payload = format!(
-        "{{\"tool_name\":\"Read\",\"tool_input\":{{}},\"cwd\":{:?}}}",
+        "{{\"tool_name\":\"Bash\",\"tool_input\":{{\"command\":\"ls\"}},\"cwd\":{:?}}}",
         dir.to_string_lossy()
     );
     let mut child = Command::new(BIN)

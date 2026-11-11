@@ -1,9 +1,10 @@
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
 
+use backlog::guard::backlogs::Backlogs;
 use backlog::guard::{
-    DeniedVerb, GitSubcommand, Verb, classify_bash, is_entry_name, is_entry_path, real_path,
-    scope_includes_entries,
+    DeniedVerb, GitSubcommand, Reseal, Verb, Verdict, classify_bash, is_entry_name, powershell,
+    real_path, scope_includes_entries,
 };
 use camino::{Utf8Path, Utf8PathBuf};
 
@@ -26,13 +27,21 @@ fn expand(command: &str) -> String {
     command.replace(PROJECT_PLACEHOLDER, PROJECT)
 }
 
+fn full_verdict(command: &str) -> Verdict {
+    classify_bash(&expand(command), project(), &Backlogs::at(&backlog_dir()))
+}
+
 fn verdict(command: &str) -> Option<DeniedVerb> {
-    classify_bash(&expand(command), project(), &backlog_dir()).verb
+    full_verdict(command).denied_verb()
 }
 
 fn assert_all_allowed(commands: &[&str]) {
     for command in commands {
-        assert_eq!(verdict(command), None, "should allow: {command}");
+        assert_eq!(
+            full_verdict(command),
+            Verdict::Allow,
+            "should allow: {command}"
+        );
     }
 }
 
@@ -46,9 +55,10 @@ fn assert_all_denied(commands: &[&str]) {
 fn bash_commands_that_must_be_allowed() {
     assert_all_allowed(&[
         "just backlog rm abc123",
-        "just backlog migrate --dry-run",
-        "backlog migrate",
         "just backlog edit abc123 --note x",
+        "git commit --no-verify -m wip",
+        "backlog edit abc123 --note 'run --adopt later'",
+        "echo backlog migrate",
         "just backlog create --tags ui --priority 1 'rm backlog/x.toml in a note' README.md",
         "rg foo backlog/",
         "cat backlog/abc123.toml",
@@ -170,7 +180,11 @@ fn a_backlog_recipe_is_never_denied_whatever_its_arguments_say() {
     for runner in ["just backlog", "backlog"] {
         for argument in arguments {
             let command = format!("{runner} {argument}");
-            assert_eq!(verdict(&command), None, "should allow: {command}");
+            assert_eq!(
+                full_verdict(&command),
+                Verdict::Allow,
+                "should allow: {command}"
+            );
         }
     }
     assert_all_allowed(&[
@@ -254,18 +268,13 @@ fn entry_names_are_toml_files_with_an_identifier_stem() {
 
 #[test]
 fn an_entry_path_is_a_direct_child_of_the_directory() {
+    let backlogs = Backlogs::at(Utf8Path::new("/p/backlog"));
     let dir = Utf8Path::new("/p/backlog");
-    assert!(is_entry_path(dir, Utf8Path::new("/p/backlog/abc.toml")));
-    assert!(!is_entry_path(
-        dir,
-        Utf8Path::new("/p/backlog/sub/abc.toml")
-    ));
-    assert!(!is_entry_path(dir, Utf8Path::new("/p/other/abc.toml")));
-    assert!(!is_entry_path(
-        dir,
-        Utf8Path::new("/p/backlog/.config.toml")
-    ));
-    assert!(!is_entry_path(dir, dir));
+    assert!(backlogs.is_entry(Utf8Path::new("/p/backlog/abc.toml")));
+    assert!(!backlogs.is_entry(Utf8Path::new("/p/backlog/sub/abc.toml")));
+    assert!(!backlogs.is_entry(Utf8Path::new("/p/other/abc.toml")));
+    assert!(!backlogs.is_entry(Utf8Path::new("/p/backlog/.config.toml")));
+    assert!(!backlogs.is_entry(dir));
 }
 
 #[cfg(unix)]
@@ -317,7 +326,12 @@ fn symlinked_spellings_of_the_backlog_are_resolved() {
         fixture.real_project.join("backlog").as_str(),
     );
     assert_eq!(dir, fixture.real_project.join("backlog"));
-    let probe = |cwd: &Utf8Path, command: &str| classify_bash(command, cwd, &dir).deny();
+    let backlogs = Backlogs::at(&dir);
+    let probe = |cwd: &Utf8Path, command: &str| {
+        classify_bash(command, cwd, &backlogs)
+            .denied_verb()
+            .is_some()
+    };
     let real_entry = fixture.real_project.join("backlog/abc123.toml");
     let linked_entry = fixture.linked_project.join("backlog/abc123.toml");
     assert!(probe(&fixture.linked_project, &format!("rm {real_entry}")));
@@ -387,4 +401,313 @@ fn scope_of_a_search_replace_is_matched_against_the_entry_directory() {
             "{relative_path:?} {include_glob:?}"
         );
     }
+}
+
+fn ps_verdict(command: &str) -> Verdict {
+    powershell::classify(&expand(command), project(), &Backlogs::at(&backlog_dir()))
+}
+
+fn assert_ps_allowed(commands: &[&str]) {
+    for command in commands {
+        assert_eq!(
+            ps_verdict(command),
+            Verdict::Allow,
+            "should allow: {command}"
+        );
+    }
+}
+
+fn assert_ps_denied(commands: &[&str]) {
+    for command in commands {
+        assert!(
+            ps_verdict(command).denied_verb().is_some(),
+            "should deny: {command}"
+        );
+    }
+}
+
+#[test]
+fn powershell_commands_that_write_an_entry_are_denied() {
+    assert_ps_denied(&[
+        "Set-Content backlog/abc123.toml 'x'",
+        r"Set-Content -Path backlog\abc123.toml -Value x",
+        "Set-Content -Path:backlog/abc123.toml x",
+        r#"Set-Content -LiteralPath "backlog/abc123.toml" x"#,
+        "Out-File -FilePath backlog/abc123.toml",
+        r#""x" | Out-File backlog/abc123.toml"#,
+        "'x' | Set-Content backlog/abc123.toml",
+        "Add-Content backlog/abc123.toml x",
+        "Remove-Item backlog/abc123.toml",
+        r"rm -Force backlog\*.toml",
+        r"del backlog\abc123.toml",
+        "Remove-Item -Recurse backlog",
+        r"Remove-Item .\backlog\abc123.toml",
+        "Move-Item backlog/abc123.toml /tmp/x",
+        "Rename-Item backlog/abc123.toml def456.toml",
+        "Copy-Item /tmp/x backlog/abc123.toml",
+        "New-Item backlog/abc123.toml -ItemType File",
+        "echo x > backlog/abc123.toml",
+        r"'x' >> backlog\abc123.toml",
+        "Get-Date 2> backlog/abc123.toml",
+        "Get-Date *> backlog/abc123.toml",
+        "ls; Set-Content backlog/abc123.toml x",
+        "Get-Date && Remove-Item backlog/abc123.toml",
+        "Get-Date || Remove-Item backlog/abc123.toml",
+        "Get-Date\nRemove-Item backlog/abc123.toml",
+        "& Remove-Item backlog/abc123.toml",
+        "$f = 'backlog/abc123.toml'; Set-Content $f x",
+        r#"$d = "backlog"; Remove-Item "$d/abc123.toml""#,
+        "$d='backlog'; Remove-Item ${d}/abc123.toml",
+        "Set-Content backlog/abc123.toml @'\nline\n'@",
+        "Set-Content `\n  backlog/abc123.toml x",
+        r#"Set-Content "$env:ROOT/backlog/abc123.toml" x"#,
+        r"Set-Content $root\backlog\*.toml x",
+        "Set-Location backlog; Set-Content abc123.toml x",
+        "cd backlog; Remove-Item abc123.toml",
+        "Get-ChildItem backlog | Remove-Item",
+        r"Get-ChildItem backlog\*.toml | ForEach-Object { Remove-Item $_ }",
+        r#"Invoke-Expression "Remove-Item backlog/abc123.toml""#,
+        r#"[System.IO.File]::WriteAllText("backlog/abc123.toml", "x")"#,
+        "if (Test-Path backlog/abc123.toml) { Remove-Item backlog/abc123.toml }",
+        r#"powershell -c "Remove-Item backlog/abc123.toml""#,
+        r#"pwsh -NoProfile -Command "Get-Date; Set-Content backlog/abc123.toml x""#,
+        r"cmd /c del backlog\abc123.toml",
+        "bash -c 'rm backlog/abc123.toml'",
+        "git rm backlog/abc123.toml",
+        r"xcopy /y x.toml backlog\abc123.toml",
+        "code backlog/abc123.toml",
+        r"robocopy . backlog\abc123.toml",
+    ]);
+}
+
+#[test]
+fn read_only_powershell_commands_are_allowed() {
+    assert_ps_allowed(&[
+        "Get-Content backlog/abc123.toml",
+        r"gc backlog\abc123.toml | Select-String x",
+        "Get-ChildItem backlog",
+        r"ls backlog\*.toml",
+        "Test-Path backlog/abc123.toml",
+        "Get-Item backlog/abc123.toml",
+        r"type backlog\abc123.toml",
+        "Get-Content -Path backlog/abc123.toml -TotalCount 5",
+        "git status",
+        "git diff backlog/",
+        "git log -- backlog/abc123.toml",
+        "git restore backlog/abc123.toml",
+        "git add backlog/",
+        "backlog list",
+        "backlog edit abc123 --note x",
+        "Set-Content notes.txt x",
+        "Remove-Item /tmp/other.toml",
+        "Write-Host hello",
+        "Get-Content backlog/abc123.toml | Set-Content /tmp/copy.txt",
+        "Get-Content backlog/abc123.toml > /tmp/y",
+        "Get-Date > $null",
+        "Set-Content $p x",
+        "$x = 'notes.txt'; Remove-Item $x",
+        "Set-Content notes.txt 'backlog/abc123.toml is sealed'",
+        "cargo test --test backlog",
+        "cargo run -- backlog",
+        r"head -5 backlog\abc123.toml",
+        "rg todo backlog/",
+        r#"powershell -c "Get-Content backlog/abc123.toml""#,
+        "echo 'rm backlog/abc123.toml'",
+        "Set-Location src; Remove-Item abc123.toml",
+        "# Remove-Item backlog/abc123.toml\nGet-Date",
+        "<# Remove-Item backlog/abc123.toml #> Get-Date",
+        "Write-Output 'Remove-Item backlog/abc123.toml'",
+    ]);
+}
+
+#[test]
+fn encoded_powershell_is_denied_only_when_a_backlog_exists() {
+    let encoded = "powershell -NoProfile -EncodedCommand UwBlAHQALQBDAG8AbgB0AGUAbgB0AA==";
+    let present = Backlogs::at(&backlog_dir());
+    assert_eq!(
+        powershell::classify(encoded, project(), &present),
+        Verdict::Deny(DeniedVerb::EncodedCommand)
+    );
+    for flag in ["-e", "-ec", "-enc", "-EncodedCommand"] {
+        let command = format!("pwsh {flag} AAAA");
+        assert_eq!(
+            powershell::classify(&command, project(), &present),
+            Verdict::Deny(DeniedVerb::EncodedCommand),
+            "{command}"
+        );
+    }
+    assert_eq!(
+        powershell::classify(encoded, project(), &Backlogs::default()),
+        Verdict::Allow
+    );
+    assert_eq!(
+        classify_bash(encoded, project(), &present),
+        Verdict::Deny(DeniedVerb::EncodedCommand)
+    );
+}
+
+#[test]
+fn interpreter_one_liners_that_write_an_entry_are_denied_in_bash() {
+    assert_all_denied(&[
+        r#"node -e "require('fs').writeFileSync('backlog/abc123.toml','x')""#,
+        r#"node -e "require('fs').appendFileSync('backlog/abc123.toml','x');""#,
+        r#"node --eval "require('fs').unlinkSync('backlog/abc123.toml')""#,
+        r#"python3 -c "from pathlib import Path; Path('backlog/abc123.toml').write_text('x')""#,
+        r#"ruby -e 'File.write("backlog/abc123.toml", "x")'"#,
+        r#"powershell -c "Set-Content backlog/abc123.toml x""#,
+        r#"powershell.exe -NoProfile -Command "Remove-Item backlog\abc123.toml""#,
+        r#"pwsh -c "Get-Date; Set-Content backlog/abc123.toml x""#,
+        r#"cd /tmp && powershell -c "Remove-Item @PROJ@/backlog/abc123.toml""#,
+    ]);
+    assert_all_allowed(&[
+        r#"node -e "console.log(require('fs').readFileSync('backlog/abc123.toml','utf8'))""#,
+        "node script.js",
+        r#"powershell -c "Get-Content backlog/abc123.toml""#,
+        r#"pwsh -NoProfile -Command "Get-ChildItem backlog""#,
+        "powershell -File build.ps1",
+    ]);
+}
+
+#[test]
+fn commands_that_re_seal_entries_ask_the_user() {
+    for command in [
+        "backlog edit abc123 --adopt",
+        "just backlog edit abc123 --adopt",
+        "FOO=1 backlog edit abc123 --adopt",
+        "sudo backlog edit abc123 --adopt",
+        "backlog -v edit abc123 --adopt",
+        "./target/debug/backlog edit abc123 --adopt",
+        "cd src && backlog edit abc123 --adopt",
+        "backlog list; backlog edit abc123 --adopt",
+        r#"bash -c "backlog edit abc123 --adopt""#,
+        r#"powershell -c "backlog edit abc123 --adopt""#,
+    ] {
+        assert_eq!(
+            full_verdict(command),
+            Verdict::Ask(Reseal::Adopt),
+            "{command}"
+        );
+    }
+    for command in [
+        "backlog migrate",
+        "backlog migrate --dry-run",
+        "just backlog migrate --dry-run",
+        "sudo backlog migrate -r",
+        "git status && backlog migrate",
+        "backlog.exe migrate",
+        "sh -c 'backlog migrate'",
+    ] {
+        assert_eq!(
+            full_verdict(command),
+            Verdict::Ask(Reseal::Migrate),
+            "{command}"
+        );
+    }
+    assert_eq!(
+        ps_verdict("backlog edit abc123 --adopt"),
+        Verdict::Ask(Reseal::Adopt)
+    );
+    assert_eq!(
+        ps_verdict("backlog.exe migrate"),
+        Verdict::Ask(Reseal::Migrate)
+    );
+    assert_eq!(
+        ps_verdict("just backlog migrate"),
+        Verdict::Ask(Reseal::Migrate)
+    );
+    assert_eq!(
+        ps_verdict("Get-Date; backlog edit abc123 --adopt | Out-Null"),
+        Verdict::Ask(Reseal::Adopt)
+    );
+}
+
+#[test]
+fn a_denial_outranks_a_re_seal_question() {
+    assert_eq!(
+        full_verdict("backlog migrate; rm backlog/abc123.toml"),
+        Verdict::Deny(DeniedVerb::Command(Verb::Rm))
+    );
+    assert_eq!(
+        ps_verdict("backlog migrate; Remove-Item backlog/abc123.toml"),
+        Verdict::Deny(DeniedVerb::Cmdlet)
+    );
+}
+
+#[test]
+fn the_re_seal_reasons_name_the_command_and_leave_the_decision_to_the_user() {
+    assert_eq!(
+        Reseal::Adopt.reason(),
+        "backlog edit <id> --adopt re-seals a hand-edited entry; only the user approves this"
+    );
+    assert_eq!(
+        Reseal::Migrate.reason(),
+        "backlog migrate re-seals every entry it upgrades; only the user approves this"
+    );
+}
+
+#[test]
+fn a_directory_with_a_config_file_is_a_backlog_whatever_the_known_directories_say() {
+    let root = tempfile::tempdir().unwrap();
+    let base = Utf8PathBuf::try_from(root.path().canonicalize().unwrap()).unwrap();
+    std::fs::create_dir_all(base.join("a/backlog")).unwrap();
+    std::fs::write(base.join("a/backlog/.config.toml"), "schema = 2\n").unwrap();
+    std::fs::create_dir_all(base.join("b/notes")).unwrap();
+    let none = Backlogs::default();
+    let entry = real_path(&base, "a/backlog/abc123.toml");
+    assert!(none.is_entry(&entry));
+    assert!(!none.is_entry(&real_path(&base, "a/backlog/.config.toml")));
+    assert!(!none.is_entry(&real_path(&base, "b/notes/abc123.toml")));
+    assert!(none.targets(&real_path(&base, "a/backlog")));
+    assert!(none.targets(&real_path(&base, "a/backlog/*.toml")));
+    assert!(!none.targets(&real_path(&base, "b/notes")));
+    assert_eq!(
+        classify_bash("rm a/backlog/abc123.toml", &base, &none),
+        Verdict::Deny(DeniedVerb::Command(Verb::Rm))
+    );
+    assert_eq!(
+        powershell::classify(r"Remove-Item a\backlog\abc123.toml", &base, &none),
+        Verdict::Deny(DeniedVerb::Cmdlet)
+    );
+    assert_eq!(
+        classify_bash("rm b/notes/abc123.toml", &base, &none),
+        Verdict::Allow
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn git_bash_drive_paths_resolve_to_the_same_files_as_windows_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let base = backlog::dir::canonicalize(Utf8Path::from_path(root.path()).unwrap()).unwrap();
+    std::fs::create_dir_all(base.join("repo/backlog")).unwrap();
+    std::fs::write(base.join("repo/backlog/.config.toml"), "schema = 2\n").unwrap();
+    let letter = base.as_str().chars().next().unwrap().to_ascii_lowercase();
+    let msys = format!("/{letter}/{}", base.as_str()[3..].replace('\\', "/"));
+    assert_eq!(real_path(Utf8Path::new("C:/elsewhere"), &msys), base);
+    assert_eq!(
+        real_path(Utf8Path::new("C:/elsewhere"), &format!("/{letter}")),
+        Utf8PathBuf::from(format!("{}:\\", letter.to_ascii_uppercase()))
+    );
+    let none = Backlogs::default();
+    let elsewhere = Utf8Path::new("C:/elsewhere");
+    assert_eq!(
+        classify_bash(
+            &format!("rm {msys}/repo/backlog/abc123.toml"),
+            elsewhere,
+            &none
+        ),
+        Verdict::Deny(DeniedVerb::Command(Verb::Rm))
+    );
+    assert_eq!(
+        classify_bash(
+            &format!("cd {msys}/repo && rm backlog/abc123.toml"),
+            elsewhere,
+            &none
+        ),
+        Verdict::Deny(DeniedVerb::Command(Verb::Rm))
+    );
+    assert_eq!(
+        classify_bash(&format!("rm {msys}/repo/src/abc123.toml"), elsewhere, &none),
+        Verdict::Allow
+    );
 }

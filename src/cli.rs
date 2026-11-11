@@ -11,7 +11,7 @@ use crate::dir::{self, ENV_PATH};
 use crate::edit::{Changes, adopt_entry, edit_entry};
 use crate::entry::{Location, entry_ref};
 use crate::error::Error;
-use crate::hook::{HookEnv, hook_backlog_dir, run_post, run_pre};
+use crate::hook::{HookEnv, hook_backlog_dir, pre_is_inert, run_post, run_pre};
 use crate::ids;
 use crate::lifecycle::{Outcome, Transition, reopen_entries, resolve_entries};
 use crate::locate::locate_entry;
@@ -938,8 +938,10 @@ async fn run_hook_pre() -> Result<ExitCode, Error> {
     let env = HookEnv::from_process();
     if let Ok(env) = &env
         && let Ok(payload) = serde_json::from_str(&input)
+        && !pre_is_inert(&payload)
+        && let Some(dir) = hook_backlog_dir(&payload, env)
     {
-        warn_if_too_old(&hook_backlog_dir(&payload, env), "the backlog hook").await;
+        warn_if_too_old(&dir, "the backlog hook").await;
     }
     let outcome = env.and_then(|env| run_pre(&input, &env));
     match outcome {

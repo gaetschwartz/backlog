@@ -593,3 +593,138 @@ async fn init_refuses_a_directory_the_existing_pointer_would_hide() {
     assert!(!again.applied);
     assert_eq!(read(&pointer), "dir = \"docs/todo\"\n");
 }
+
+fn write_settings(fixture: &Fixture, settings: &Value) -> Utf8PathBuf {
+    let path = fixture.root.join(".claude/settings.json");
+    fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    fs::write(&path, serde_json::to_string_pretty(settings).expect("json")).expect("write");
+    path
+}
+
+fn read_json(path: &Utf8Path) -> Value {
+    serde_json::from_str(&read(path)).expect("json")
+}
+
+#[test]
+fn a_fresh_install_matches_every_tool_before_a_tool_call() {
+    let fixture = fixture();
+    let settings = fixture.root.join(".claude/settings.json");
+    assert_eq!(
+        init::merge_claude_hooks(&settings, false).expect("merge"),
+        Outcome::Changed
+    );
+    let json = read_json(&settings);
+    assert_eq!(
+        json["hooks"],
+        serde_json::json!({
+            "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": claude::PRE_COMMAND}]}],
+            "PostToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": claude::POST_COMMAND}]}],
+        })
+    );
+}
+
+#[test]
+fn a_stale_pre_hook_matcher_is_updated_in_place_and_nothing_else_moves() {
+    let fixture = fixture();
+    let before = serde_json::json!({
+        "model": "opus",
+        "hooks": {
+            "PreToolUse": [
+                {"matcher": "Bash", "hooks": [{"type": "command", "command": "other-tool"}]},
+                {"matcher": "Edit|Write|MultiEdit|NotebookEdit|mcp__plugin_serena_serena__.*|Bash",
+                 "hooks": [{"type": "command", "command": claude::PRE_COMMAND}]},
+                {"matcher": "Read", "hooks": [{"type": "command", "command": "reader"}]}
+            ],
+            "PostToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": claude::POST_COMMAND}]}],
+            "Stop": [{"hooks": [{"type": "command", "command": "notify"}]}]
+        },
+        "permissions": {"allow": ["Bash(ls)"]}
+    });
+    let settings = write_settings(&fixture, &before);
+    assert_eq!(
+        init::plan_claude_hooks(&settings, false)
+            .expect("plan")
+            .outcome(),
+        Outcome::Changed
+    );
+    assert_eq!(
+        init::merge_claude_hooks(&settings, false).expect("merge"),
+        Outcome::Changed
+    );
+    let mut expected = before.clone();
+    expected["hooks"]["PreToolUse"][1]["matcher"] = Value::String("*".to_owned());
+    assert_eq!(read_json(&settings), expected);
+    let formatted = read(&settings);
+    assert_eq!(
+        init::plan_claude_hooks(&settings, false)
+            .expect("plan")
+            .outcome(),
+        Outcome::AlreadyUpToDate
+    );
+    assert_eq!(
+        init::merge_claude_hooks(&settings, false).expect("again"),
+        Outcome::AlreadyUpToDate
+    );
+    assert_eq!(read(&settings), formatted);
+}
+
+#[test]
+fn a_stale_matcher_shared_with_a_users_own_hook_moves_only_our_entry() {
+    let fixture = fixture();
+    let before = serde_json::json!({"hooks": {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": "other-tool"},
+            {"type": "command", "command": claude::PRE_COMMAND}
+        ]}],
+        "PostToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": claude::POST_COMMAND}]}]
+    }});
+    let settings = write_settings(&fixture, &before);
+    init::merge_claude_hooks(&settings, false).expect("merge");
+    assert_eq!(
+        read_json(&settings)["hooks"]["PreToolUse"],
+        serde_json::json!([
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "other-tool"}]},
+            {"matcher": "*", "hooks": [{"type": "command", "command": claude::PRE_COMMAND}]}
+        ])
+    );
+    assert_eq!(
+        init::merge_claude_hooks(&settings, false).expect("again"),
+        Outcome::AlreadyUpToDate
+    );
+}
+
+#[test]
+fn a_group_without_a_matcher_gets_ours() {
+    let fixture = fixture();
+    let before = serde_json::json!({"hooks": {
+        "PreToolUse": [{"hooks": [{"type": "command", "command": claude::PRE_COMMAND}]}],
+        "PostToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": claude::POST_COMMAND}]}]
+    }});
+    let settings = write_settings(&fixture, &before);
+    assert_eq!(
+        init::merge_claude_hooks(&settings, false).expect("merge"),
+        Outcome::Changed
+    );
+    assert_eq!(
+        read_json(&settings)["hooks"]["PreToolUse"],
+        serde_json::json!([{"matcher": "*", "hooks": [{"type": "command", "command": claude::PRE_COMMAND}]}])
+    );
+}
+
+#[test]
+fn removing_legacy_hooks_and_refreshing_the_matcher_happen_together() {
+    let fixture = fixture();
+    let before = serde_json::json!({"hooks": {
+        "PreToolUse": [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "nu --stdin \"$CLAUDE_PROJECT_DIR/tools/backlog-nu/hooks/claude.nu\" pre"}]},
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": claude::PRE_COMMAND}]}
+        ],
+        "PostToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": claude::POST_COMMAND}]}]
+    }});
+    let settings = write_settings(&fixture, &before);
+    init::merge_claude_hooks(&settings, true).expect("merge");
+    assert_eq!(
+        read_json(&settings)["hooks"]["PreToolUse"],
+        serde_json::json!([{"matcher": "*", "hooks": [{"type": "command", "command": claude::PRE_COMMAND}]}])
+    );
+}

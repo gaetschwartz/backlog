@@ -53,7 +53,7 @@ pub struct HookSpec {
 pub const HOOKS: [HookSpec; 2] = [
     HookSpec {
         event: HookEvent::PreToolUse,
-        matcher: "Edit|Write|MultiEdit|NotebookEdit|mcp__plugin_serena_serena__.*|Bash",
+        matcher: "*",
         command: PRE_COMMAND,
     },
     HookSpec {
@@ -156,14 +156,41 @@ fn add_hook(root: &mut Json, spec: &HookSpec, path: &Utf8Path) -> Result<bool, I
     let Some((_, Json::Array(groups))) = events.iter_mut().find(|(key, _)| key == event) else {
         return Err(shape(path, event));
     };
-    if groups
+    let Some(index) = groups
         .iter()
-        .any(|group| group_has_command(group, spec.command))
-    {
+        .position(|group| group_has_command(group, spec.command))
+    else {
+        groups.push(new_group(spec));
+        return Ok(true);
+    };
+    let Some(group) = groups.get_mut(index) else {
+        return Ok(false);
+    };
+    if group.get(KEY_MATCHER).and_then(Json::as_str) == Some(spec.matcher) {
         return Ok(false);
     }
-    groups.push(new_group(spec));
+    if group_hooks(group).is_some_and(|entries| entries.len() == 1) {
+        set_matcher(group, spec.matcher);
+    } else {
+        if let Some(entries) = group_hooks(group) {
+            entries.retain(|entry| {
+                entry.get(KEY_COMMAND).and_then(Json::as_str) != Some(spec.command)
+            });
+        }
+        groups.push(new_group(spec));
+    }
     Ok(true)
+}
+
+fn set_matcher(group: &mut Json, matcher: &str) {
+    match group.get_mut(KEY_MATCHER) {
+        Some(slot) => *slot = Json::string(matcher),
+        None => {
+            if let Json::Object(pairs) = group {
+                pairs.insert(0, (KEY_MATCHER.to_owned(), Json::string(matcher)));
+            }
+        }
+    }
 }
 
 pub fn merge(
