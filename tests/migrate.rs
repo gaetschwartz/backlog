@@ -308,7 +308,7 @@ fn a_nuon_repository_reaches_the_latest_schema_in_one_run() {
         assert!(!target.join(format!("{stem}.nuon")).exists());
     }
     let checked = stdout(&run(dir.path(), &["check"]));
-    assert!(checked.ends_with("0 errors, 5 warnings\n"), "{checked}");
+    assert!(checked.ends_with("0 errors, 2 warnings\n"), "{checked}");
     assert!(!checked.contains("run `backlog migrate`"));
     let again = ok(dir.path(), &["migrate"]);
     assert!(again.contains("nothing to migrate"));

@@ -146,7 +146,7 @@ pub async fn locate_entry(repo: &Repo, entry: &Entry) -> Result<EntryTranslation
                 "entry {id}: its pinned commit {} is not in this clone",
                 entry.added_at_commit.short()
             ),
-            "fetch the commit and retry; `backlog check` reports missing pins",
+            format!("re-pin with backlog repin {id} or backlog edit {id} <locations>"),
         ));
     }
     let head = repo.git.head_sha().await?;

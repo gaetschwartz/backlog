@@ -448,6 +448,7 @@ fn show_now_survives_a_bad_location() {
 fn a_missing_pinned_commit_names_the_entry() {
     let dir = repo_with("a.txt", &numbered(10));
     let id = create(dir.path(), &["a.txt:3"]);
+    let pinned = git(dir.path(), &["rev-parse", "HEAD"]);
     amend_base(dir.path());
     let refs = git(
         dir.path(),
@@ -461,7 +462,15 @@ fn a_missing_pinned_commit_names_the_entry() {
     let out = run(dir.path(), &["locate", &id]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(stderr.contains(&format!("entry {id}: its pinned commit")));
+    assert_eq!(
+        stderr,
+        format!(
+            "error: entry {id}: its pinned commit {} is not in this clone
+  help: re-pin with backlog repin {id} or backlog edit {id} <locations>
+",
+            &pinned[..8]
+        )
+    );
 }
 
 fn whitespace_scenario(rewrite_history: bool) -> Value {

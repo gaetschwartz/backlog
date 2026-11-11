@@ -151,9 +151,11 @@ fn missing_pin_refs_are_a_warning_and_repair_refs_restores_them() {
     assert!(refs.starts_with(&format!("refs/backlog/{id}/")));
     git(dir.path(), &["update-ref", "-d", &refs]);
     let check = ok(dir.path(), &["check"]);
-    assert!(
-        check.contains("warning") && check.ends_with("0 errors, 1 warnings\n"),
-        "{check}"
+    assert_eq!(
+        check,
+        format!(
+            "warning: pin refs: 1 entry has no local pin ref (normal in a fresh clone or CI); backlog repair-refs recreates them: {id}\n0 errors, 1 warnings\n"
+        )
     );
     assert!(ok(dir.path(), &["repair-refs"]).contains("created 1"));
     assert!(ok(dir.path(), &["check"]).ends_with("0 errors, 0 warnings\n"));

@@ -3,10 +3,10 @@ use std::collections::HashSet;
 use crate::conc::{GIT_CONCURRENCY, map_concurrent};
 use crate::entry::{entry_ref, id_ref, is_full_commit, is_valid_id};
 use crate::error::Error;
-use crate::git::PinRef;
+use crate::git::{Git, PinRef};
 use crate::repo::Repo;
 use crate::schema::Entry;
-use crate::store::{entry_path, is_entry_name, parse_entry, read_files};
+use crate::store::{entry_ids_on_disk, is_entry_name, parse_entry, read_files, stem_of};
 
 pub const STAGING_PREFIX: &str = "refs/backlog-migrate/";
 
@@ -77,61 +77,130 @@ pub async fn pins_held_elsewhere(repo: &Repo, id: &str) -> Result<bool, Error> {
     Ok(true)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinStanding {
+    MissingCommit,
+    OffRemote,
+    Settled,
+}
+
+pub async fn has_remote_branches(repo: &Repo) -> Result<bool, Error> {
+    Ok(!repo.git.remote_tips().await?.is_empty())
+}
+
+pub async fn pin_standing(repo: &Repo, commit: &str, remotes: bool) -> Result<PinStanding, Error> {
+    if !repo.git.commit_exists(commit).await? {
+        Ok(PinStanding::MissingCommit)
+    } else if remotes && !repo.git.on_remote_branch(commit).await? {
+        Ok(PinStanding::OffRemote)
+    } else {
+        Ok(PinStanding::Settled)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Orphan {
     pub id: String,
     pub commit: String,
 }
 
-pub async fn orphan_pin_refs(repo: &Repo) -> Result<Vec<Orphan>, Error> {
-    let revisions = repo.git.all_revisions().await?;
-    let candidates: Vec<(String, String)> = repo
-        .git
-        .pin_refs()
-        .await?
-        .into_iter()
-        .filter_map(|r| r.commit.map(|c| (r.id, c)))
-        .collect();
-    let repo_owned = repo.clone();
-    let verdicts = map_concurrent(candidates.clone(), GIT_CONCURRENCY, move |(id, commit)| {
-        let repo = repo_owned.clone();
-        let revisions = revisions.clone();
-        async move { is_orphan(&repo, &id, &commit, &revisions).await }
-    })
-    .await;
-    let mut orphans = Vec::new();
-    for ((id, commit), verdict) in candidates.into_iter().zip(verdicts) {
-        if verdict? {
-            orphans.push(Orphan { id, commit });
-        }
-    }
-    Ok(orphans)
+#[derive(Debug, PartialEq, Eq)]
+pub struct GcPlan {
+    pub orphans: Vec<Orphan>,
+    pub kept_elsewhere: usize,
 }
 
-async fn is_orphan(
-    repo: &Repo,
-    id: &str,
-    commit: &str,
-    revisions: &[String],
-) -> Result<bool, Error> {
-    let Ok(path) = entry_path(&repo.dir, id) else {
-        return Ok(false);
-    };
-    if tokio::fs::read_to_string(&path)
-        .await
-        .is_ok_and(|text| text.contains(commit))
-    {
-        return Ok(false);
+struct Presence {
+    here: HashSet<String>,
+    elsewhere: HashSet<String>,
+}
+
+fn stems(names: Vec<String>) -> impl Iterator<Item = String> {
+    names
+        .into_iter()
+        .filter(|name| is_entry_name(name))
+        .map(|name| stem_of(&name).to_owned())
+}
+
+fn add_unique(list: &mut Vec<String>, sha: String) {
+    if !list.contains(&sha) {
+        list.push(sha);
     }
-    let rel = repo.entry_rel(id);
-    let staged = repo
-        .git
-        .run(&["cat-file", "blob", &format!(":{rel}")])
-        .await?;
-    if staged.stdout.contains(commit) {
-        return Ok(false);
+}
+
+async fn tree_stems(repo: &Repo, revisions: Vec<String>) -> Result<HashSet<String>, Error> {
+    let git = repo.git.clone();
+    let rel = repo.rel.clone();
+    let listed = map_concurrent(revisions, GIT_CONCURRENCY, move |revision| {
+        let git = git.clone();
+        let rel = rel.clone();
+        async move { git.names_in_tree(&revision, &rel).await }
+    })
+    .await;
+    let mut found = HashSet::new();
+    for names in listed {
+        found.extend(stems(names?));
     }
-    Ok(!repo.git.revisions_naming(&rel, commit, revisions).await?)
+    Ok(found)
+}
+
+async fn presence(repo: &Repo) -> Result<Presence, Error> {
+    let mut here: HashSet<String> = entry_ids_on_disk(&repo.dir).into_iter().collect();
+    here.extend(stems(repo.git.names_in_index(&repo.rel).await?));
+    here.extend(tree_stems(repo, vec!["HEAD".to_owned()]).await?);
+
+    let mut elsewhere = HashSet::new();
+    let mut revisions: Vec<String> = Vec::new();
+    for tip in repo.git.branch_tips().await? {
+        add_unique(&mut revisions, tip.sha);
+    }
+    for tip in repo.git.remote_tips().await? {
+        add_unique(&mut revisions, tip.sha);
+    }
+    for worktree in repo.git.worktree_heads().await? {
+        if worktree.path == repo.root() {
+            continue;
+        }
+        add_unique(&mut revisions, worktree.head);
+        if worktree.path.exists() {
+            elsewhere.extend(entry_ids_on_disk(&worktree.path.join(&repo.rel)));
+            let git = Git::new(worktree.path);
+            elsewhere.extend(stems(git.names_in_index(&repo.rel).await?));
+        }
+    }
+    for stash in repo.git.stash_commits().await? {
+        for suffix in ["^2", "^3"] {
+            if let Some(sha) = repo.git.commit_of(&format!("{stash}{suffix}")).await? {
+                add_unique(&mut revisions, sha);
+            }
+        }
+        add_unique(&mut revisions, stash);
+    }
+    elsewhere.extend(tree_stems(repo, revisions).await?);
+    Ok(Presence { here, elsewhere })
+}
+
+pub async fn plan_gc_refs(repo: &Repo) -> Result<GcPlan, Error> {
+    let found = presence(repo).await?;
+    let mut orphans = Vec::new();
+    let mut kept_elsewhere = 0;
+    for pin in repo.git.pin_refs().await? {
+        let Some(commit) = pin.commit else {
+            continue;
+        };
+        if found.here.contains(&pin.id) {
+            continue;
+        }
+        if found.elsewhere.contains(&pin.id) {
+            kept_elsewhere += 1;
+        } else {
+            orphans.push(Orphan { id: pin.id, commit });
+        }
+    }
+    Ok(GcPlan {
+        orphans,
+        kept_elsewhere,
+    })
 }
 
 pub async fn tracked_version(repo: &Repo, rel: &str) -> Result<Option<Entry>, Error> {
@@ -190,6 +259,7 @@ pub async fn convert_flat_refs(repo: &Repo) -> Result<Vec<Converted>, Error> {
 pub enum RepairStatus {
     Fine,
     Created,
+    Repointed,
     Unrepairable,
 }
 
@@ -197,6 +267,22 @@ pub struct Repaired {
     pub id: String,
     pub commit: String,
     pub status: RepairStatus,
+}
+
+async fn restore_ref(
+    repo: &Repo,
+    id: &str,
+    commit: &str,
+    dry: bool,
+    done: RepairStatus,
+) -> Result<RepairStatus, Error> {
+    if !is_full_commit(commit) || !repo.git.commit_exists(commit).await? {
+        return Ok(RepairStatus::Unrepairable);
+    }
+    if !dry {
+        pin_ref(repo, id, commit).await?;
+    }
+    Ok(done)
 }
 
 pub async fn repair_refs(repo: &Repo, dry: bool) -> Result<Vec<Repaired>, Error> {
@@ -223,20 +309,32 @@ pub async fn repair_refs(repo: &Repo, dry: bool) -> Result<Vec<Repaired>, Error>
     let existing = repo.git.pin_refs().await?;
     let mut results = Vec::with_capacity(tracked.len());
     for (id, commit) in tracked {
-        let status = if existing
+        let found = existing
             .iter()
-            .any(|r| r.id == id && r.commit.as_deref() == Some(&commit))
-        {
-            RepairStatus::Fine
-        } else if !is_full_commit(&commit) || !repo.git.commit_exists(&commit).await? {
-            RepairStatus::Unrepairable
-        } else {
-            if !dry {
-                pin_ref(repo, &id, &commit).await?;
-            }
-            RepairStatus::Created
+            .find(|r| r.id == id && r.commit.as_deref() == Some(&commit));
+        let status = match found {
+            Some(r) if r.sha == commit => RepairStatus::Fine,
+            Some(_) => restore_ref(repo, &id, &commit, dry, RepairStatus::Repointed).await?,
+            None => restore_ref(repo, &id, &commit, dry, RepairStatus::Created).await?,
         };
         results.push(Repaired { id, commit, status });
+    }
+    for pin in &existing {
+        let Some(commit) = &pin.commit else {
+            continue;
+        };
+        let handled = results
+            .iter()
+            .any(|done| done.id == pin.id && &done.commit == commit);
+        if pin.sha == *commit || handled {
+            continue;
+        }
+        let status = restore_ref(repo, &pin.id, commit, dry, RepairStatus::Repointed).await?;
+        results.push(Repaired {
+            id: pin.id.clone(),
+            commit: commit.clone(),
+            status,
+        });
     }
     Ok(results)
 }

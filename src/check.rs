@@ -15,7 +15,9 @@ use crate::git::PinRef;
 use crate::init::Feature;
 use crate::init::git_hook;
 use crate::init::refresh::{self, FileStatus};
-use crate::refs::{legacy_refs, pinned_ids, pins_held_elsewhere};
+use crate::refs::{
+    PinStanding, has_remote_branches, legacy_refs, pin_standing, pinned_ids, pins_held_elsewhere,
+};
 use crate::repo::Repo;
 use crate::resolve::resolve_location;
 use crate::schema::{Entry, LATEST};
@@ -54,7 +56,6 @@ pub struct EntryContext<'a> {
     pub config: &'a Config,
     pub scope: &'a Scope,
     pub ids: &'a [EntryId],
-    pub refs: &'a [PinRef],
     pub ignore_seal: bool,
 }
 
@@ -91,24 +92,6 @@ pub async fn entry_findings(
         }
     }
     let commit = &entry.added_at_commit;
-    let pinned = context
-        .refs
-        .iter()
-        .any(|r| r.id == entry.id.as_str() && r.commit.as_deref() == Some(commit.as_str()));
-    if !pinned && !entry.locations.is_empty() {
-        let reference = entry_ref(entry.id.as_str(), commit.as_str());
-        let recreate = if commit_on_local_branch(repo, commit.as_str()).await? {
-            format!(
-                "; recreate it with `backlog repair-refs` or `git update-ref {reference} {commit}`"
-            )
-        } else {
-            String::new()
-        };
-        findings.push((
-            Level::Warning,
-            format!("no pin ref {reference}; expected in a fresh clone or CI{recreate}"),
-        ));
-    }
     if repo.git.commit_exists(commit.as_str()).await? {
         for location in &entry.locations {
             for message in
@@ -117,24 +100,108 @@ pub async fn entry_findings(
                 findings.push((Level::Error, format!("location: {message}")));
             }
         }
-    } else {
-        findings.push((
-            Level::Warning,
-            format!(
-                "commit {} is not in this clone, so the locations were not verified",
-                commit.short()
-            ),
-        ));
     }
     Ok(findings)
 }
 
-async fn commit_on_local_branch(repo: &Repo, commit: &str) -> Result<bool, Error> {
-    let output = repo
-        .git
-        .run(&["branch", "--list", "--contains", commit])
-        .await?;
-    Ok(!output.stdout.trim().is_empty())
+fn count_entries(ids: &[&str], singular: &str, plural: &str) -> String {
+    let (noun, rest) = if ids.len() == 1 {
+        ("entry", singular)
+    } else {
+        ("entries", plural)
+    };
+    format!("{} {noun} {rest}", ids.len())
+}
+
+async fn pin_findings(
+    repo: &Repo,
+    entries: &[Entry],
+    refs: &[PinRef],
+) -> Result<Vec<Finding>, Error> {
+    let mut findings = Vec::new();
+    for pin in refs {
+        let Some(commit) = &pin.commit else {
+            continue;
+        };
+        if pin.sha != *commit {
+            let name = entry_ref(&pin.id, commit);
+            findings.push(Finding::new(
+                Level::Error,
+                name.clone(),
+                format!(
+                    "pin ref {name} points to {}, not to the commit it names; backlog repair-refs fixes it",
+                    pin.sha
+                ),
+            ));
+        }
+    }
+    let remotes = has_remote_branches(repo).await?;
+    let mut unpinned: Vec<&str> = Vec::new();
+    let mut missing: Vec<&str> = Vec::new();
+    let mut off_remote: Vec<&str> = Vec::new();
+    for entry in entries {
+        let commit = &entry.added_at_commit;
+        if entry.locations.is_empty() || !commit.is_full() {
+            continue;
+        }
+        let id = entry.id.as_str();
+        let named = refs
+            .iter()
+            .any(|r| r.id == id && r.commit.as_deref() == Some(commit.as_str()));
+        if !named {
+            unpinned.push(id);
+        }
+        if entry.resolution.is_some() {
+            continue;
+        }
+        match pin_standing(repo, commit.as_str(), remotes).await? {
+            PinStanding::MissingCommit => missing.push(id),
+            PinStanding::OffRemote => off_remote.push(id),
+            PinStanding::Settled => {}
+        }
+    }
+    if !unpinned.is_empty() {
+        findings.push(Finding::new(
+            Level::Warning,
+            "pin refs",
+            format!(
+                "{} (normal in a fresh clone or CI); backlog repair-refs recreates them: {}",
+                count_entries(&unpinned, "has no local pin ref", "have no local pin ref"),
+                unpinned.join(", ")
+            ),
+        ));
+    }
+    if !missing.is_empty() {
+        findings.push(Finding::new(
+            Level::Warning,
+            "pins",
+            format!(
+                "{}; backlog repin re-pins them: {}",
+                count_entries(
+                    &missing,
+                    "pins a commit that is not in this clone",
+                    "pin commits that are not in this clone"
+                ),
+                missing.join(", ")
+            ),
+        ));
+    }
+    if !off_remote.is_empty() {
+        findings.push(Finding::new(
+            Level::Warning,
+            "pins",
+            format!(
+                "{}; run backlog repin: {}",
+                count_entries(
+                    &off_remote,
+                    "is pinned to a commit that is on no remote branch",
+                    "are pinned to commits that are on no remote branch"
+                ),
+                off_remote.join(", ")
+            ),
+        ));
+    }
+    Ok(findings)
 }
 
 fn base_name(path: &str) -> &str {
@@ -424,20 +491,17 @@ async fn gather(repo: &Repo, sources: Sources, staged: bool) -> Result<Vec<Findi
     let config = sources.config.clone();
     let scope = Arc::new(Scope::new(&config));
     let shared_ids = ids.clone();
-    let shared_refs = refs.clone();
     let repo_owned = repo.clone();
     let results = map_concurrent(parsed, GIT_CONCURRENCY, move |(file, entry)| {
         let repo = repo_owned.clone();
         let config = config.clone();
         let scope = scope.clone();
         let ids = shared_ids.clone();
-        let refs = shared_refs.clone();
         async move {
             let context = EntryContext {
                 config: &config,
                 scope: &scope,
                 ids: &ids,
-                refs: &refs,
                 ignore_seal: false,
             };
             let found = entry_findings(&repo, &entry, stem_of(&file), &context).await;
@@ -450,6 +514,13 @@ async fn gather(repo: &Repo, sources: Sources, staged: bool) -> Result<Vec<Findi
             findings.push(Finding::new(level, &file, message));
         }
     }
+
+    let loaded: Vec<Entry> = sources
+        .files
+        .iter()
+        .filter_map(|f| f.outcome.as_ref().ok().cloned())
+        .collect();
+    findings.extend(pin_findings(repo, &loaded, &refs).await?);
 
     let mut seen = HashSet::with_capacity(ids.len());
     let mut repeated = HashSet::new();
@@ -465,11 +536,6 @@ async fn gather(repo: &Repo, sources: Sources, staged: bool) -> Result<Vec<Findi
             "id is used by more than one entry",
         ));
     }
-    let loaded: Vec<Entry> = sources
-        .files
-        .iter()
-        .filter_map(|f| f.outcome.as_ref().ok().cloned())
-        .collect();
     for cycle in find_cycles(&loaded) {
         let path: Vec<&str> = cycle.iter().map(EntryId::as_str).collect();
         findings.push(Finding::new(

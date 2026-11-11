@@ -270,6 +270,136 @@ impl Git {
             .collect())
     }
 
+    pub async fn remote_tips(&self) -> Result<Vec<BranchTip>, GitError> {
+        let text = self
+            .out(&[
+                "for-each-ref",
+                "--format=%(refname) %(objectname) %(symref)",
+                "refs/remotes",
+            ])
+            .await?;
+        Ok(text
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split(' ');
+                let (name, sha, symref) = (fields.next()?, fields.next()?, fields.next());
+                symref.is_none_or(str::is_empty).then(|| BranchTip {
+                    name: name.to_owned(),
+                    sha: sha.to_owned(),
+                })
+            })
+            .collect())
+    }
+
+    pub async fn on_remote_branch(&self, commit: &str) -> Result<bool, GitError> {
+        let text = self
+            .out(&[
+                "for-each-ref",
+                "--count=1",
+                "--format=%(refname)",
+                "--contains",
+                commit,
+                "refs/remotes",
+            ])
+            .await?;
+        Ok(!text.trim().is_empty())
+    }
+
+    pub async fn merge_base(&self, a: &str, b: &str) -> Result<Option<String>, GitError> {
+        let output = self.run(&["merge-base", a, b]).await?;
+        match output.code {
+            Some(0) => Ok(Some(output.stdout.trim().to_owned())),
+            Some(1) => Ok(None),
+            _ => Err(GitError::Failed {
+                args: "merge-base".to_owned(),
+                stderr: output.stderr,
+            }),
+        }
+    }
+
+    pub async fn commit_of(&self, spec: &str) -> Result<Option<String>, GitError> {
+        let output = self
+            .run(&[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{spec}^{{commit}}"),
+            ])
+            .await?;
+        Ok(output.success.then(|| output.stdout.trim().to_owned()))
+    }
+
+    pub async fn object_id(&self, spec: &str) -> Result<Option<String>, GitError> {
+        let output = self
+            .run(&["rev-parse", "--verify", "--quiet", spec])
+            .await?;
+        Ok(output.success.then(|| output.stdout.trim().to_owned()))
+    }
+
+    pub async fn upstream_of_head(&self) -> Result<Option<String>, GitError> {
+        let branch = self.run(&["symbolic-ref", "--quiet", "HEAD"]).await?;
+        if !branch.success {
+            return Ok(None);
+        }
+        let upstream = self
+            .out(&["for-each-ref", "--format=%(upstream)", branch.stdout.trim()])
+            .await?;
+        let upstream = upstream.trim();
+        Ok(
+            (!upstream.is_empty() && upstream.starts_with("refs/remotes/"))
+                .then(|| upstream.to_owned()),
+        )
+    }
+
+    pub async fn symbolic_target(&self, name: &str) -> Result<Option<String>, GitError> {
+        let output = self.run(&["symbolic-ref", "--quiet", name]).await?;
+        Ok(output.success.then(|| output.stdout.trim().to_owned()))
+    }
+
+    pub async fn stash_commits(&self) -> Result<Vec<String>, GitError> {
+        let text = self.out(&["stash", "list", "--format=%H"]).await?;
+        Ok(text.lines().map(str::to_owned).collect())
+    }
+
+    pub async fn names_in_tree(
+        &self,
+        revision: &str,
+        rel_dir: &str,
+    ) -> Result<Vec<String>, GitError> {
+        let mut args = vec!["ls-tree", "--name-only", "-z", revision];
+        let dir = format!("{rel_dir}/");
+        if !rel_dir.is_empty() {
+            args.push(&dir);
+        }
+        let output = self.run(&args).await?;
+        if !output.success {
+            return Ok(Vec::new());
+        }
+        Ok(output
+            .stdout
+            .split(' ')
+            .filter(|item| !item.is_empty())
+            .map(|item| {
+                item.rsplit_once('/')
+                    .map_or(item, |(_, name)| name)
+                    .to_owned()
+            })
+            .collect())
+    }
+
+    pub async fn names_in_index(&self, rel_dir: &str) -> Result<Vec<String>, GitError> {
+        let scope = if rel_dir.is_empty() { "." } else { rel_dir };
+        let text = self.out(&["ls-files", "-z", "--", scope]).await?;
+        Ok(text
+            .split(' ')
+            .filter(|item| !item.is_empty())
+            .filter_map(|item| {
+                let (parent, name) = item.rsplit_once('/').unwrap_or(("", item));
+                (parent == rel_dir).then(|| name.to_owned())
+            })
+            .collect())
+    }
+
     pub async fn all_revisions(&self) -> Result<Vec<String>, GitError> {
         let mut revisions: Vec<String> = Vec::new();
         for sha in self

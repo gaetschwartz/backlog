@@ -25,6 +25,7 @@ pub mod ops;
 pub mod pathspec;
 pub mod query;
 pub mod refs;
+pub mod repin;
 pub mod repo;
 pub mod report;
 pub mod resolve;

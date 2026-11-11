@@ -10,6 +10,7 @@ use crate::lock::with_entry_lock;
 use crate::ops::scope_outcome;
 use crate::pathspec::PathBase;
 use crate::refs::{pin_ref, pinned_commits, reject_legacy_refs, tracked_version};
+use crate::repin::choose_pin;
 use crate::repo::Repo;
 use crate::resolve::map_to_head;
 use crate::schema::Entry;
@@ -84,10 +85,9 @@ async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Edited,
         notes = mapped.notes;
         locations = Some(mapped.locations);
     }
-    let head = if locations.is_some() {
-        Some(repo.git.head_sha().await?)
-    } else {
-        None
+    let head = match &locations {
+        Some(locations) => Some(choose_pin(repo, locations).await?),
+        None => None,
     };
     let mut edited = current.clone();
     if let Some(tags) = &changes.tags {
@@ -104,7 +104,7 @@ async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Edited,
     }
     if let (Some(locations), Some(head)) = (locations, &head) {
         edited.locations = locations;
-        edited.added_at_commit = CommitSha::new(head.clone());
+        edited.added_at_commit = CommitSha::new(head.sha.clone());
     }
     let others = read_all(&repo.dir).await?;
     let ids: Vec<EntryId> = others.iter().map(|e| e.id.clone()).collect();
@@ -142,6 +142,9 @@ async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Edited,
             write_atomic(&path, &backup).await?;
             return Err(error);
         }
+    }
+    if let Some(pin) = &head {
+        pin.announce();
     }
     Ok(Edited {
         entry: sealed,
@@ -220,7 +223,6 @@ async fn adopt_locked(repo: &Repo, id: &str) -> Result<Adopted, Error> {
         config: &config,
         scope: &scope,
         ids: &ids,
-        refs: &refs,
         ignore_seal: true,
     };
     let findings = entry_findings(repo, &entry, id, &context).await?;

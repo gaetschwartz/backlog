@@ -35,6 +35,7 @@ pub struct ResolvedRef {
     pub sha: String,
     pub source: RefSource,
     pub notice: Option<String>,
+    pub ancestor: Option<bool>,
     pub behind: Option<u64>,
 }
 
@@ -85,6 +86,7 @@ pub async fn resolve_ref(repo: &Repo, entry: &Entry) -> Result<ResolvedRef, Erro
                 sha: pinned.stdout.trim().to_owned(),
                 source: RefSource::Pin,
                 notice: None,
+                ancestor: None,
                 behind: None,
             });
         }
@@ -103,6 +105,7 @@ pub async fn resolve_ref(repo: &Repo, entry: &Entry) -> Result<ResolvedRef, Erro
                 sha: found.stdout.trim().to_owned(),
                 source: RefSource::Commit,
                 notice: Some(format!("{pin} is missing; using added_at_commit")),
+                ancestor: None,
                 behind: None,
             });
         }
@@ -111,7 +114,11 @@ pub async fn resolve_ref(repo: &Repo, entry: &Entry) -> Result<ResolvedRef, Erro
         name: "HEAD".to_owned(),
         sha: repo.git.head_sha().await?,
         source: RefSource::Head,
-        notice: Some("neither the pinned ref nor added_at_commit exists; showing HEAD, so the cited lines may have moved".to_owned()),
+        notice: Some(format!(
+            "neither the pinned ref nor added_at_commit exists in this clone; the lines below are at HEAD and may differ from the cited ones; re-pin with backlog repin {id} or backlog edit {id} <locations>",
+            id = entry.id
+        )),
+        ancestor: None,
         behind: None,
     })
 }
@@ -223,11 +230,16 @@ pub async fn expand_entry(
 ) -> Result<Expanded, Error> {
     let mut reference = resolve_ref(repo, &entry).await?;
     if reference.source != RefSource::Head {
-        let count = repo
-            .git
-            .out(&["rev-list", "--count", &format!("{}..HEAD", reference.sha)])
-            .await?;
-        reference.behind = count.trim().parse().ok();
+        let head = repo.git.head_sha().await?;
+        let ancestor = reference.sha == head || repo.git.is_ancestor(&reference.sha, &head).await?;
+        reference.ancestor = Some(ancestor);
+        if ancestor {
+            let count = repo
+                .git
+                .out(&["rev-list", "--count", &format!("{}..HEAD", reference.sha)])
+                .await?;
+            reference.behind = count.trim().parse().ok();
+        }
     }
     let mut locations = Vec::with_capacity(entry.locations.len());
     for location in &entry.locations {
@@ -269,12 +281,15 @@ impl Expanded {
     pub fn render(&self) -> String {
         let entry = &self.entry;
         let provenance = match self.reference.source {
-            RefSource::Head => format!("HEAD ({})", short(&self.reference.sha)),
+            RefSource::Head => format!(
+                "HEAD ({}), not the pinned commit",
+                short(&self.reference.sha)
+            ),
             RefSource::Pin | RefSource::Commit => format!(
-                "{} ({}), {} commits behind HEAD",
+                "{} ({}), {}",
                 self.reference.name,
                 short(&self.reference.sha),
-                self.reference.behind.unwrap_or(0)
+                standing(&self.reference)
             ),
         };
         let mut lines: Vec<String> = Vec::new();
@@ -319,6 +334,14 @@ impl Expanded {
             lines.push(render_location(location));
         }
         lines.join("\n")
+    }
+}
+
+fn standing(reference: &ResolvedRef) -> String {
+    match (reference.ancestor, reference.behind) {
+        (Some(false), _) => "not an ancestor of HEAD".to_owned(),
+        (_, Some(1)) => "1 commit behind HEAD".to_owned(),
+        (_, behind) => format!("{} commits behind HEAD", behind.unwrap_or(0)),
     }
 }
 

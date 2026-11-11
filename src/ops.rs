@@ -12,6 +12,7 @@ use crate::ids;
 use crate::lock::with_entry_lock;
 use crate::pathspec::PathBase;
 use crate::refs::{pin_ref, pinned_ids, reject_legacy_refs, unpin_unheld};
+use crate::repin::choose_pin;
 use crate::repo::Repo;
 use crate::resolve::map_to_head;
 use crate::schema::{Entry, LATEST, peek_schema};
@@ -124,7 +125,8 @@ pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<Created, Er
     let mut taken: HashSet<String> = entry_ids_on_disk(&repo.dir).into_iter().collect();
     taken.extend(pinned_ids(&repo.git.pin_refs().await?));
     let id = new_id(&taken)?;
-    let commit = repo.git.head_sha().await?;
+    let pin = choose_pin(repo, &parsed).await?;
+    let commit = pin.sha.clone();
     let entry = Entry {
         schema: LATEST,
         id: id.clone(),
@@ -159,6 +161,7 @@ pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<Created, Er
         Ok(())
     })
     .await?;
+    pin.announce();
     Ok(Created {
         id,
         rewritten: resolved.rewritten,

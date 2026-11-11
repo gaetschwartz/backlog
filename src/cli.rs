@@ -21,7 +21,8 @@ use crate::query::{
     Needle, Query, Readiness, StatusScope, entry_json, parse_csv, parse_priorities, parse_sort,
     render_list, report_seal_failures, resolve_time, seal_failures,
 };
-use crate::refs::{RepairStatus, orphan_pin_refs, reject_legacy_refs, repair_refs};
+use crate::refs::{RepairStatus, plan_gc_refs, reject_legacy_refs, repair_refs};
+use crate::repin::{off_remote_summary, repin_entries};
 use crate::repo::Repo;
 use crate::schema::Entry;
 use crate::scope::{PathMatcher, Scope};
@@ -85,6 +86,8 @@ pub enum BacklogCommand {
     GcRefs(DryArgs),
     /// Recreate missing pin refs
     RepairRefs(DryArgs),
+    /// Re-pin entries whose pinned commit is not on any remote branch or not in this clone
+    Repin(RepinArgs),
 }
 
 #[derive(Args)]
@@ -268,6 +271,14 @@ pub struct CheckArgs {
 
 #[derive(Args)]
 pub struct DryArgs {
+    #[arg(long)]
+    pub dry: bool,
+}
+
+#[derive(Args)]
+pub struct RepinArgs {
+    /// Entries to re-pin; by default every open entry whose pin is on no remote branch or missing
+    pub ids: Vec<String>,
     #[arg(long)]
     pub dry: bool,
 }
@@ -808,43 +819,88 @@ async fn run_check(dir: &Utf8Path, args: &CheckArgs) -> Result<ExitCode, Error> 
 
 async fn run_gc_refs(dir: &Utf8Path, args: &DryArgs) -> Result<ExitCode, Error> {
     let repo = open_repo(dir).await?;
-    let orphans = orphan_pin_refs(&repo).await?;
+    let plan = plan_gc_refs(&repo).await?;
     let verb = if args.dry { "would delete" } else { "deleted" };
-    for orphan in &orphans {
+    for orphan in &plan.orphans {
         let name = entry_ref(&orphan.id, &orphan.commit);
         if !args.dry {
             repo.git.delete_ref(&name).await?;
         }
         println!("{verb} {name}");
     }
-    println!("{verb} {} pin ref(s)", orphans.len());
+    println!("{verb} {} pin ref(s)", plan.orphans.len());
+    if plan.kept_elsewhere > 0 {
+        println!(
+            "kept {} pin ref(s) whose entry exists only in another branch, worktree or stash",
+            plan.kept_elsewhere
+        );
+    }
     Ok(ExitCode::SUCCESS)
 }
 
 async fn run_repair_refs(dir: &Utf8Path, args: &DryArgs) -> Result<ExitCode, Error> {
     let repo = open_repo(dir).await?;
     let results = repair_refs(&repo, args.dry).await?;
-    let verb = if args.dry { "would create" } else { "created" };
-    for r in results.iter().filter(|r| r.status == RepairStatus::Created) {
-        println!("{verb} {}", entry_ref(&r.id, &r.commit));
-    }
-    for r in results
-        .iter()
-        .filter(|r| r.status == RepairStatus::Unrepairable)
-    {
-        println!(
-            "unrepairable: {} names commit {}, which is not in this clone",
-            r.id, r.commit
-        );
+    let (created_verb, repointed_verb) = if args.dry {
+        ("would create", "would repoint")
+    } else {
+        ("created", "repointed")
+    };
+    for r in &results {
+        match r.status {
+            RepairStatus::Created => println!("{created_verb} {}", entry_ref(&r.id, &r.commit)),
+            RepairStatus::Repointed => println!("{repointed_verb} {}", entry_ref(&r.id, &r.commit)),
+            RepairStatus::Unrepairable => println!(
+                "unrepairable: {} names commit {}, which is not in this clone",
+                r.id, r.commit
+            ),
+            RepairStatus::Fine => {}
+        }
     }
     let count = |status| results.iter().filter(|r| r.status == status).count();
+    let unrepairable = count(RepairStatus::Unrepairable);
     println!(
-        "{verb} {}, already fine {}, unrepairable {}",
+        "{created_verb} {}, {repointed_verb} {}, already fine {}, unrepairable {unrepairable}",
         count(RepairStatus::Created),
+        count(RepairStatus::Repointed),
         count(RepairStatus::Fine),
-        count(RepairStatus::Unrepairable)
     );
+    if unrepairable > 0 {
+        println!("{unrepairable} unrepairable: the commits are not in this clone; backlog repin");
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn run_repin(dir: &Utf8Path, args: &RepinArgs) -> Result<ExitCode, Error> {
+    let repo = open_repo(dir).await?;
+    let reports = repin_entries(&repo, &args.ids, args.dry).await?;
+    if reports.is_empty() {
+        println!("nothing to repin");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut failed = false;
+    for report in &reports {
+        failed |= report.needs_attention();
+        match &report.result {
+            Ok(_) => {
+                if let Some(line) = report.render(args.dry) {
+                    println!("{line}");
+                }
+            }
+            Err(error) => {
+                eprintln!("{}:", report.id);
+                crate::report::print(error);
+            }
+        }
+    }
+    for note in off_remote_summary(&reports) {
+        eprintln!("{note}");
+    }
+    Ok(if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 async fn read_stdin() -> Result<String, Error> {
@@ -1003,6 +1059,7 @@ async fn dispatch_backlog(command: &BacklogCommand, dir: &Utf8Path) -> Result<Ex
         BacklogCommand::Check(args) => run_check(dir, args).await,
         BacklogCommand::GcRefs(args) => run_gc_refs(dir, args).await,
         BacklogCommand::RepairRefs(args) => run_repair_refs(dir, args).await,
+        BacklogCommand::Repin(args) => run_repin(dir, args).await,
     }
 }
 
