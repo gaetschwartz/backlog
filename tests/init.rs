@@ -105,11 +105,11 @@ async fn init_sets_everything_up_and_a_second_run_changes_nothing() {
     assert!(read(&root.join(".git/hooks/pre-commit")).contains(git_hook::MARKER));
     assert_eq!(
         read(&root.join(".claude/skills/backlog/SKILL.md")),
-        skill::SKILL.text
+        skill::SKILL.render()
     );
     assert_eq!(
         read(&root.join(".claude/rules/backlog.md")),
-        skill::RULE.text
+        skill::RULE.render()
     );
     assert!(!root.join("justfile").exists());
 
@@ -500,7 +500,7 @@ fn the_skill_refuses_a_foreign_file_and_replaces_a_legacy_symlink() {
             .file_type()
             .is_symlink()
     );
-    assert_eq!(read(&file), skill::SKILL.text);
+    assert_eq!(read(&file), skill::SKILL.render());
     assert_eq!(
         init::write_skill(root, true).expect("again"),
         Outcome::AlreadyUpToDate
@@ -536,4 +536,60 @@ fn the_install_record_never_lowers_min_version_and_keeps_comments() {
         init::write_install_record(&dir, &install, Version::current()).expect("again"),
         Outcome::AlreadyUpToDate
     );
+}
+
+fn pointer_args(dir: &str) -> InitArgs {
+    InitArgs {
+        yes: true,
+        dir: Some(Utf8PathBuf::from(dir)),
+        no_git_hook: true,
+        no_claude_hook: true,
+        no_skill: true,
+        ..InitArgs::default()
+    }
+}
+
+fn usage(result: Result<init::Report, Error>) -> (String, Option<String>) {
+    match result {
+        Err(Error::Usage { message, help }) => (message, help),
+        other => panic!("expected a usage error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn init_refuses_a_directory_the_existing_pointer_would_hide() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    run_init(root, &pointer_args("docs/todo"))
+        .await
+        .expect("first init");
+    let pointer = root.join(".backlog.toml");
+    assert_eq!(read(&pointer), "dir = \"docs/todo\"\n");
+
+    let help = "use --dir docs/todo to keep that backlog, or edit or delete .backlog.toml first";
+    assert_eq!(
+        usage(run_init(root, &pointer_args("elsewhere")).await),
+        (
+            ".backlog.toml already points to \"docs/todo\", so a backlog in \"elsewhere\" would never be found"
+                .to_owned(),
+            Some(help.to_owned())
+        )
+    );
+    assert_eq!(
+        usage(run_init(root, &pointer_args("backlog")).await),
+        (
+            ".backlog.toml already points to \"docs/todo\", so a backlog in \"backlog\" would never be found"
+                .to_owned(),
+            Some(help.to_owned())
+        )
+    );
+    assert_eq!(read(&pointer), "dir = \"docs/todo\"\n");
+    assert!(!root.join("elsewhere").exists());
+    assert!(!root.join("backlog").exists());
+
+    let again = run_init(root, &pointer_args("docs/todo"))
+        .await
+        .expect("same values");
+    assert!(!again.applied);
+    assert_eq!(read(&pointer), "dir = \"docs/todo\"\n");
 }

@@ -3,6 +3,7 @@ name: backlog
 description: Use the project backlog (the backlog command line). Use when you find a bug, data loss, stale doc or shortcut worth recording; before touching a part of the code, to see what is already recorded; when work finishes an entry; or when a backlog check or hook reports a problem. The backlog lists outstanding work, one sealed file per entry; finished work is resolved, not deleted.
 ---
 <!-- managed by backlog init -->
+<!-- backlog-version: @VERSION@ -->
 
 # Backlog
 

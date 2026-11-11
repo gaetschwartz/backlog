@@ -9,6 +9,7 @@ pub mod prompt;
 pub mod record;
 pub mod refresh;
 pub mod skill;
+pub mod stamp;
 pub mod style;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -78,6 +79,13 @@ impl Feature {
             Self::GitHook => "git hook",
             Self::ClaudeHook => "claude hook",
             Self::Skill => "skill",
+        }
+    }
+
+    pub const fn is_stamped(self) -> bool {
+        match self {
+            Self::GitHook | Self::Skill => true,
+            Self::Config | Self::Pointer | Self::ClaudeHook => false,
         }
     }
 
@@ -333,6 +341,7 @@ pub async fn execute(
 
     let dir = resolve_dir(args, &cwd, &root, &mut asker)?;
     let custom_dir = dir != root.join(DEFAULT_DIR_NAME);
+    pointer::guard(&root, &dir)?;
     if custom_dir && root.join(DEFAULT_DIR_NAME).join(CONFIG_FILE).is_file() {
         return Err(Error::usage_with_help(
             format!(

@@ -137,7 +137,11 @@ fn read_pointer(file: &Utf8Path, base: &Utf8Path) -> Result<Utf8PathBuf, Pointer
     Ok(target)
 }
 
-/// Walks up from `start`; at each ancestor a `.backlog.toml` pointer wins over `backlog/.config.toml`.
+pub fn is_repository_root(dir: &Utf8Path) -> bool {
+    dir.join(".git").symlink_metadata().is_ok()
+}
+
+/// Walks up from `start` to the repository root (the first directory holding `.git`); at each directory a `.backlog.toml` pointer wins over `backlog/.config.toml`.
 pub fn find_upward(start: &Utf8Path) -> Result<Option<Utf8PathBuf>, PointerError> {
     for ancestor in start.ancestors() {
         let pointer = ancestor.join(POINTER_FILE);
@@ -147,6 +151,9 @@ pub fn find_upward(start: &Utf8Path) -> Result<Option<Utf8PathBuf>, PointerError
         let candidate = ancestor.join(DEFAULT_DIR_NAME);
         if candidate.join(CONFIG_FILE).is_file() {
             return Ok(Some(candidate));
+        }
+        if is_repository_root(ancestor) {
+            break;
         }
     }
     Ok(None)

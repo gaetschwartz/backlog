@@ -3,6 +3,8 @@ use camino::{Utf8Path, Utf8PathBuf};
 use super::change::{Change, FeaturePlan};
 use super::error::InitError;
 use super::files::{self, FileMode};
+use super::stamp::{self, Freshness, Syntax};
+use crate::version::Version;
 
 pub const MARKER: &str = "# backlog managed pre-commit hook";
 pub const LEGACY_MARKER: &str = "# backlog-nu managed pre-commit hook";
@@ -20,7 +22,8 @@ fn shell_quote(text: &str) -> String {
 }
 
 pub fn render_shim(backlog_rel: &str) -> String {
-    SHIM.replace(PLACEHOLDER_MARKER, MARKER)
+    stamp::render(SHIM, Version::current())
+        .replace(PLACEHOLDER_MARKER, MARKER)
         .replace(PLACEHOLDER_BACKLOG_REL, &shell_quote(backlog_rel))
         .replace(PLACEHOLDER_CHAINED, CHAINED_FILE)
 }
@@ -32,6 +35,15 @@ fn is_ours(text: &str, replace_legacy: bool) -> bool {
 
 pub fn is_managed(text: &str) -> bool {
     is_ours(text, false)
+}
+
+pub fn freshness(existing: &str, backlog_rel: &str) -> Freshness {
+    stamp::assess(
+        existing,
+        &render_shim(backlog_rel),
+        Syntax::Hash,
+        Version::current(),
+    )
 }
 
 pub fn plan(
@@ -61,7 +73,8 @@ pub fn plan(
     let mut hook_remains = existing.is_some();
     let up_to_date = match &existing {
         Some(current) if is_ours(current, replace_legacy) => {
-            *current == text && files::has_mode(&hook, FileMode::Executable)
+            freshness(current, backlog_rel) == Freshness::Current
+                && files::has_mode(&hook, FileMode::Executable)
         }
         Some(_) => {
             if chain_occupied {

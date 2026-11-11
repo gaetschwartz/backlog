@@ -3,7 +3,6 @@ use std::io;
 use std::time::{Duration, SystemTime};
 
 use camino::{Utf8Path, Utf8PathBuf};
-use tokio::process::Command;
 use tracing::debug;
 
 use crate::error::Error;
@@ -15,7 +14,7 @@ const LOCK_POLL: Duration = Duration::from_millis(25);
 const LOCK_MAX_AGE: Duration = Duration::from_secs(120);
 const PID_GRACE: Duration = Duration::from_secs(10);
 const PID_FILE: &str = "pid";
-const LOCK_PARENT: &str = "backlog-nu";
+const LOCK_PARENT: &str = "backlog";
 const LOCK_DIR: &str = "locks";
 
 async fn lock_path(repo: &Repo, id: &str) -> Result<Utf8PathBuf, Error> {
@@ -56,7 +55,7 @@ async fn try_acquire(lock: &Utf8Path) -> bool {
 
 #[cfg(unix)]
 async fn process_alive(pid: u32) -> bool {
-    Command::new("kill")
+    tokio::process::Command::new("kill")
         .args(["-0", &pid.to_string()])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -65,7 +64,28 @@ async fn process_alive(pid: u32) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+async fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    // SAFETY: the handle is checked for null before use and closed exactly once.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return std::io::Error::last_os_error().raw_os_error()
+                != i32::try_from(ERROR_INVALID_PARAMETER).ok();
+        }
+        let mut code = 0_u32;
+        let queried = GetExitCodeProcess(handle, &mut code) != 0;
+        CloseHandle(handle);
+        !queried || i64::from(code) == i64::from(STILL_ACTIVE)
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 async fn process_alive(_pid: u32) -> bool {
     true
 }

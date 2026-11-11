@@ -139,7 +139,7 @@ fn json(dir: &Path, args: &[&str]) -> serde_json::Value {
 }
 
 fn lock_leftovers(f: &Fixture) -> Vec<String> {
-    let locks = f.path().join(".git/backlog-nu/locks");
+    let locks = f.path().join(".git/backlog/locks");
     std::fs::read_dir(locks)
         .map(|read| {
             read.filter_map(Result::ok)
@@ -175,7 +175,7 @@ fn a_v1_repo_migrates_to_a_clean_latest_repo() {
         )
     );
     assert_eq!(ok(f.path(), &["check"]), "0 errors, 0 warnings\n");
-    assert_eq!(read(f.path(), SKILL), skill::SKILL.text);
+    assert_eq!(read(f.path(), SKILL), skill::SKILL.render());
     assert!(read(f.path(), ".git/hooks/pre-commit").contains("backlog managed pre-commit hook"));
     assert!(out.contains("skill: create .claude/skills/backlog/SKILL.md"));
     assert!(out.contains("git hook: create .git/hooks/pre-commit"));
@@ -194,7 +194,7 @@ fn dry_run_prints_the_plan_and_writes_nothing() {
     assert!(out.contains("dry run: nothing was written"));
     assert_eq!(f.snapshot(), before);
     assert_eq!(lock_leftovers(&f), Vec::<String>::new());
-    assert!(!f.path().join(".git/backlog-nu").exists());
+    assert!(!f.path().join(".git/backlog").exists());
 }
 
 #[test]
@@ -435,8 +435,8 @@ fn migrate_updates_the_skill_and_creates_the_rule() {
         "{out}"
     );
     assert!(out.contains("refreshed 2 managed file(s)"), "{out}");
-    assert_eq!(read(f.path(), SKILL), skill::SKILL.text);
-    assert_eq!(read(f.path(), RULE), skill::RULE.text);
+    assert_eq!(read(f.path(), SKILL), skill::SKILL.render());
+    assert_eq!(read(f.path(), RULE), skill::RULE.render());
     assert_eq!(
         ok(f.path(), &["check"]),
         "0 errors, 0 warnings
@@ -497,7 +497,7 @@ justfile = true
 fn a_foreign_skill_is_left_untouched_with_the_hint_and_exits_zero() {
     let f = files_repo("skill = true\n");
     put(f.path(), SKILL, "my own skill\n");
-    put(f.path(), RULE, skill::RULE.text);
+    put(f.path(), RULE, &skill::RULE.render());
     let out = ok(f.path(), &["migrate"]);
     assert!(
         out.contains("skill: left untouched .claude/skills/backlog/SKILL.md"),
@@ -605,7 +605,7 @@ fn a_skipped_entry_still_refreshes_the_files_and_fails_the_run() {
     put(f.path(), SKILL, &stale_skill());
     let out = run(f.path(), &["migrate"]);
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(read(f.path(), SKILL), skill::SKILL.text);
+    assert_eq!(read(f.path(), SKILL), skill::SKILL.render());
 }
 
 #[test]
@@ -657,8 +657,8 @@ fn check_warns_only_for_stale_managed_files() {
     ));
 
     ok(f.path(), &["migrate", "--no-files"]);
-    put(f.path(), SKILL, skill::SKILL.text);
-    put(f.path(), RULE, skill::RULE.text);
+    put(f.path(), SKILL, &skill::SKILL.render());
+    put(f.path(), RULE, &skill::RULE.render());
     assert_eq!(
         ok(f.path(), &["check"]),
         "0 errors, 0 warnings

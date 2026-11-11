@@ -432,6 +432,11 @@ async fn managed_file_findings(repo: &Repo, config: &Config) -> Vec<Finding> {
                 FileStatus::Update => {
                     format!("{} is out of date, run `backlog migrate`", file.path)
                 }
+                FileStatus::Modified => format!(
+                    "{} is {}",
+                    file.path,
+                    file.note.as_deref().unwrap_or_default()
+                ),
                 FileStatus::UpToDate | FileStatus::Create | FileStatus::LeftUntouched => {
                     return None;
                 }

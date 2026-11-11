@@ -155,5 +155,9 @@ impl FeaturePlan {
         if self.skipped.is_none() {
             self.skipped = other.skipped;
         }
+        self.detail = match (self.detail.take(), other.detail) {
+            (Some(first), Some(second)) => Some(format!("{first}; {second}")),
+            (first, second) => first.or(second),
+        };
     }
 }

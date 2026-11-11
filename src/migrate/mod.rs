@@ -14,7 +14,9 @@ use clap::Args;
 use serde::Serialize;
 
 use crate::config::{CONFIG_SCHEMA, Config};
-use crate::dir::{CONFIG_FILE, DEFAULT_DIR_NAME, configured_dir_from_env, locate_with};
+use crate::dir::{
+    CONFIG_FILE, DEFAULT_DIR_NAME, configured_dir_from_env, is_repository_root, locate_with,
+};
 use crate::error::Error;
 use crate::init::refresh::{self, FileStatus, ManagedFile};
 use crate::refs::{convert_flat_refs, legacy_refs};
@@ -100,6 +102,9 @@ fn locate(cwd: &Utf8Path) -> Result<Utf8PathBuf, Error> {
         if looks_like_backlog_dir(&candidate) {
             return Ok(candidate);
         }
+        if is_repository_root(ancestor) {
+            break;
+        }
     }
     Ok(cwd.join(DEFAULT_DIR_NAME))
 }
@@ -144,7 +149,7 @@ fn print_files(files: &[ManagedFile]) {
             (FileStatus::Create, _) => {
                 println!("{label}: create {path} (missing; `backlog init` would create it)")
             }
-            (FileStatus::LeftUntouched, note) => println!(
+            (FileStatus::LeftUntouched | FileStatus::Modified, note) => println!(
                 "{label}: left untouched {path} ({})",
                 note.as_deref().unwrap_or_default()
             ),
@@ -201,9 +206,17 @@ async fn migrate_dir(
         CONFIG_FILE,
     )?;
     let entry_plan = entries::plan(&repo, &target).await?;
+    let files = match (&target.install, args.no_files) {
+        (Some(install), false) => Some(refresh::plan(repo.root(), &repo.rel, install).await?),
+        _ => None,
+    };
+    let stamped_write = files
+        .iter()
+        .flatten()
+        .any(|file| file.is_stamped() && file.writes());
     let config = config_chain::upgrade(
         &original,
-        !entry_plan.upgrade.is_empty(),
+        !entry_plan.upgrade.is_empty() || stamped_write,
         Version::current(),
     )
     .map_err(|message| Error::ConfigInvalid {
@@ -211,10 +224,6 @@ async fn migrate_dir(
         problems: vec![message],
     })?;
     let pending_refs = legacy_refs(&repo.git.pin_refs().await?).count();
-    let files = match (&target.install, args.no_files) {
-        (Some(install), false) => Some(refresh::plan(repo.root(), &repo.rel, install).await?),
-        _ => None,
-    };
     if !args.raw {
         print_plan(config.as_ref(), &entry_plan, pending_refs);
         print_files(files.as_deref().unwrap_or_default());
@@ -264,10 +273,7 @@ async fn migrate_dir(
     if !args.dry_run {
         for file in files.iter().flatten() {
             file.apply()?;
-            refreshed += usize::from(matches!(
-                file.status,
-                FileStatus::Update | FileStatus::Create
-            ));
+            refreshed += usize::from(file.writes());
         }
     }
     let skipped = report.entries.skipped.len();
@@ -297,7 +303,7 @@ async fn migrate_dir(
     }
     if skipped > 0 {
         eprintln!(
-            "{skipped} entries were skipped and left untouched; after reviewing a file the user decides with `backlog edit <id> --adopt`"
+            "fix it with `backlog edit <id> --tags ...` or the field named above; `backlog edit <id> --adopt` only if you edited the file by hand and the user agrees"
         );
     }
     Ok(Outcome {
@@ -318,8 +324,12 @@ pub async fn run(args: &MigrateArgs) -> Result<ExitCode, Error> {
     #[cfg(not(feature = "legacy-migrate"))]
     let legacy_ran = false;
     let outcome = migrate_dir(&dir, args, legacy_ran).await?;
-    if !args.dry_run && !args.raw && (outcome.wrote || legacy_ran) {
-        println!("done; review with `git status` and commit the changes");
+    if !args.raw {
+        if outcome.skipped > 0 {
+            println!("finished with {} skipped entries", outcome.skipped);
+        } else if !args.dry_run && (outcome.wrote || legacy_ran) {
+            println!("done; review with `git status` and commit the changes");
+        }
     }
     Ok(if outcome.skipped > 0 {
         ExitCode::FAILURE

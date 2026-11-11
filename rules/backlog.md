@@ -1,4 +1,5 @@
 <!-- managed by backlog init -->
+<!-- backlog-version: @VERSION@ -->
 
 # Backlog
 

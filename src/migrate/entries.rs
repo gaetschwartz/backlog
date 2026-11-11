@@ -57,7 +57,7 @@ pub fn classify(stem: &str, text: &str, config: &Config) -> Fate {
                 }
             } else {
                 Fate::Skip(format!(
-                    "invalid after the upgrade, so it is left untouched: {}; fix it with `backlog edit {stem}`, then migrate again",
+                    "invalid after the upgrade, so it is left untouched: {}",
                     problems.join("; ")
                 ))
             }
