@@ -92,20 +92,28 @@ pub struct FileEntry {
     pub file: String,
     pub outcome: Result<Entry, String>,
     pub schema: Option<u32>,
+    pub newer_schema: bool,
 }
 
 impl FileEntry {
     pub fn from_text(file: String, text: Result<String, String>) -> Self {
+        let newer_schema = text
+            .as_ref()
+            .ok()
+            .and_then(|text| schema::peek_schema(text).ok())
+            .is_some_and(|found| found > schema::LATEST);
         match text.and_then(|text| schema::parse(&text)) {
             Ok(parsed) => Self {
                 file,
                 outcome: Ok(parsed.entry),
                 schema: Some(parsed.schema),
+                newer_schema,
             },
             Err(message) => Self {
                 file,
                 outcome: Err(message),
                 schema: None,
+                newer_schema,
             },
         }
     }
@@ -143,11 +151,13 @@ pub async fn read_files(dir: &Utf8Path) -> Vec<FileEntry> {
         .collect()
 }
 
-pub async fn read_all(dir: &Utf8Path) -> Vec<Entry> {
+pub async fn read_all(dir: &Utf8Path) -> Result<Vec<Entry>, Error> {
     let files = read_files(dir).await;
     let mut entries = Vec::with_capacity(files.len());
     let mut skipped: Vec<String> = Vec::new();
+    let mut newer = false;
     for file in files {
+        newer |= file.newer_schema;
         match file.outcome {
             Ok(entry) => entries.push(entry),
             Err(_) => skipped.push(file.file),
@@ -155,6 +165,12 @@ pub async fn read_all(dir: &Utf8Path) -> Vec<Entry> {
     }
     skipped.extend(stray_files(dir));
     skipped.sort();
+    if newer {
+        return Err(Error::UnsupportedEntries {
+            count: skipped.len(),
+            files: skipped.join(", "),
+        });
+    }
     if !skipped.is_empty() {
         eprintln!(
             "skipped {} file(s) that are not usable entries: {}; run `check` for details",
@@ -162,7 +178,7 @@ pub async fn read_all(dir: &Utf8Path) -> Vec<Entry> {
             skipped.join(", ")
         );
     }
-    entries
+    Ok(entries)
 }
 
 pub async fn find_entry(dir: &Utf8Path, id: &str) -> Result<Entry, Error> {

@@ -49,7 +49,7 @@ pub fn classify(stem: &str, text: &str, config: &Config) -> Fate {
         )),
         Ok(parsed) if parsed.schema == LATEST => Fate::Current,
         Ok(parsed) if parsed.entry.seal_valid() => {
-            let problems = parsed.entry.validate(&config.validation(None, true));
+            let problems = parsed.entry.validate(&config.strict_validation(None, true));
             if problems.is_empty() {
                 Fate::Upgrade {
                     entry: Box::new(parsed.entry),

@@ -1,19 +1,21 @@
 use std::process::ExitCode;
 
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use clap::{Args, Parser, Subcommand};
 
 use crate::check::{Finding, Level, check_backlog};
 use crate::config::Config;
 use crate::deps::blocks;
-use crate::dir::{ENV_PATH, locate_backlog_dir};
+use crate::dir::{self, ENV_PATH};
 use crate::edit::{Changes, adopt_entry, edit_entry};
 use crate::entry::{Location, entry_ref};
 use crate::error::Error;
-use crate::hook::{HookEnv, run_post, run_pre};
+use crate::hook::{HookEnv, hook_backlog_dir, run_post, run_pre};
+use crate::ids;
 use crate::lifecycle::{Outcome, Transition, reopen_entries, resolve_entries};
 use crate::locate::locate_entry;
 use crate::ops::{NewEntry, create_entry, remove_entries};
+use crate::pathspec::PathBase;
 use crate::query::{
     Needle, Query, Readiness, StatusScope, parse_csv, parse_priorities, parse_sort, render_list,
     resolve_time,
@@ -39,6 +41,22 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    #[command(flatten)]
+    Backlog(BacklogCommand),
+    /// Set up this repository: config, hooks, skill
+    Init(crate::init::InitArgs),
+    /// Install or update the backlog binary itself
+    #[command(name = "self")]
+    SelfManage(crate::selfcmd::SelfArgs),
+    /// Upgrade the config and every entry to the latest schema
+    Migrate(crate::migrate::MigrateArgs),
+    /// Hook entry points called by git and Claude Code
+    #[command(subcommand, hide = true)]
+    Hook(HookCommand),
+}
+
+#[derive(Subcommand)]
+pub enum BacklogCommand {
     /// List entries
     List(ListArgs),
     /// Search entries by text
@@ -65,16 +83,6 @@ pub enum Command {
     GcRefs(DryArgs),
     /// Recreate missing pin refs
     RepairRefs(DryArgs),
-    /// Set up this repository: config, hooks, skill
-    Init(crate::init::InitArgs),
-    /// Install or update the backlog binary itself
-    #[command(name = "self")]
-    SelfManage(crate::selfcmd::SelfArgs),
-    /// Upgrade the config and every entry to the latest schema
-    Migrate(crate::migrate::MigrateArgs),
-    /// Hook entry points called by git and Claude Code
-    #[command(subcommand, hide = true)]
-    Hook(HookCommand),
 }
 
 #[derive(Args)]
@@ -130,7 +138,9 @@ pub struct ListArgs {
 
 #[derive(Args)]
 pub struct SearchArgs {
-    pub query: String,
+    /// Words to look for, joined with single spaces
+    #[arg(required = true)]
+    pub query: Vec<String>,
     /// Treat the query as a case-insensitive regular expression
     #[arg(long)]
     pub regex: bool,
@@ -263,12 +273,45 @@ fn current_dir() -> Result<Utf8PathBuf, Error> {
     })
 }
 
-fn backlog_dir() -> Result<Utf8PathBuf, Error> {
-    Ok(locate_backlog_dir(&current_dir()?))
+async fn no_backlog(cwd: Utf8PathBuf) -> Error {
+    match crate::git::repo_root(&cwd).await {
+        Ok(_) => Error::NoBacklog { cwd },
+        Err(Error::NotARepository { .. }) => Error::NoBacklogOutsideGit { cwd },
+        Err(_) => Error::NoBacklog { cwd },
+    }
 }
 
-async fn open_repo() -> Result<Repo, Error> {
-    Repo::open(&backlog_dir()?).await
+async fn locate_checked() -> Result<Utf8PathBuf, Error> {
+    let cwd = current_dir()?;
+    let found =
+        dir::locate_with(&cwd, dir::configured_dir_from_env().as_deref()).map_err(|source| {
+            Error::wrap(
+                format!("cannot use the pointer file {}", source.path()),
+                source,
+            )
+        })?;
+    let Some(dir) = found else {
+        return Err(no_backlog(cwd).await);
+    };
+    Config::enforce_min_version(&dir).await?;
+    Ok(dir)
+}
+
+async fn open_repo(dir: &Utf8Path) -> Result<Repo, Error> {
+    Repo::open(dir).await
+}
+
+async fn optional_root(dir: &Utf8Path) -> Result<Option<Utf8PathBuf>, Error> {
+    match crate::git::repo_root(dir).await {
+        Ok(root) => Ok(Some(root)),
+        Err(Error::NotARepository { .. }) => Ok(None),
+        Err(other) => Err(other),
+    }
+}
+
+async fn path_base(dir: &Utf8Path) -> Result<PathBase, Error> {
+    let root = optional_root(dir).await?;
+    Ok(PathBase::new(root.as_deref(), &current_dir()?))
 }
 
 fn print_json<T: serde::Serialize>(value: &T) -> Result<(), Error> {
@@ -277,7 +320,11 @@ fn print_json<T: serde::Serialize>(value: &T) -> Result<(), Error> {
     Ok(())
 }
 
-fn build_query(filters: &FilterArgs, search: Option<(&str, bool)>) -> Result<Query, Error> {
+fn build_query(
+    filters: &FilterArgs,
+    search: Option<(&str, bool)>,
+    base: &PathBase,
+) -> Result<Query, Error> {
     let now = jiff::Timestamp::now();
     let limit = match filters.limit {
         None => None,
@@ -321,9 +368,16 @@ fn build_query(filters: &FilterArgs, search: Option<(&str, bool)>) -> Result<Que
             .as_deref()
             .map(|v| resolve_time(v, now, true))
             .transpose()?,
-        path: filters.path.clone(),
+        path: filters.path.as_deref().map(|path| base.query(path)),
         globs: (!filters.glob.is_empty())
-            .then(|| PathMatcher::new(&filters.glob))
+            .then(|| {
+                let patterns: Vec<String> = filters
+                    .glob
+                    .iter()
+                    .flat_map(|glob| base.query(glob))
+                    .collect();
+                PathMatcher::new(&patterns)
+            })
             .transpose()
             .map_err(|message| Error::usage(format!("invalid --glob pattern {message}")))?,
         search: search
@@ -332,9 +386,18 @@ fn build_query(filters: &FilterArgs, search: Option<(&str, bool)>) -> Result<Que
     })
 }
 
-async fn run_query(filters: &FilterArgs, search: Option<(&str, bool)>) -> Result<ExitCode, Error> {
-    let query = build_query(filters, search)?;
-    let entries = read_all(&backlog_dir()?).await;
+async fn run_query(
+    dir: &Utf8Path,
+    filters: &FilterArgs,
+    search: Option<(&str, bool)>,
+) -> Result<ExitCode, Error> {
+    let base = if filters.path.is_some() || !filters.glob.is_empty() {
+        path_base(dir).await?
+    } else {
+        PathBase::default()
+    };
+    let query = build_query(filters, search, &base)?;
+    let entries = read_all(dir).await?;
     let found = query.run(entries);
     if filters.raw {
         print_json(&found)?;
@@ -344,12 +407,13 @@ async fn run_query(filters: &FilterArgs, search: Option<(&str, bool)>) -> Result
     Ok(ExitCode::SUCCESS)
 }
 
-async fn run_show(args: &ShowArgs) -> Result<ExitCode, Error> {
-    let repo = open_repo().await?;
-    let entry = find_entry(&repo.dir, &args.id).await?;
+async fn run_show(dir: &Utf8Path, args: &ShowArgs) -> Result<ExitCode, Error> {
+    let repo = open_repo(dir).await?;
+    let id = ids::resolve(&repo.dir, &args.id)?;
+    let entry = find_entry(&repo.dir, &id).await?;
     let before = args.before.or(args.context).unwrap_or(DEFAULT_CONTEXT);
     let after = args.after.or(args.context).unwrap_or(DEFAULT_CONTEXT);
-    let dependents = blocks(&read_all(&repo.dir).await, &entry.id);
+    let dependents = blocks(&read_all(&repo.dir).await?, &entry.id);
     let now = if args.now {
         match locate_entry(&repo, &entry).await {
             Ok(translation) => Some(translation),
@@ -383,16 +447,19 @@ async fn run_show(args: &ShowArgs) -> Result<ExitCode, Error> {
     Ok(ExitCode::SUCCESS)
 }
 
-async fn run_locate(args: &LocateArgs) -> Result<ExitCode, Error> {
+async fn run_locate(dir: &Utf8Path, args: &LocateArgs) -> Result<ExitCode, Error> {
     if args.ids.is_empty() {
         return Err(Error::usage("at least one id is required"));
     }
-    let repo = open_repo().await?;
+    let repo = open_repo(dir).await?;
     let mut found = Vec::with_capacity(args.ids.len());
     let mut failed = false;
-    for id in &args.ids {
-        let result = match find_entry(&repo.dir, id).await {
-            Ok(entry) => locate_entry(&repo, &entry).await,
+    for input in &args.ids {
+        let result = match ids::resolve(&repo.dir, input) {
+            Ok(id) => match find_entry(&repo.dir, &id).await {
+                Ok(entry) => locate_entry(&repo, &entry).await,
+                Err(error) => Err(error),
+            },
             Err(error) => Err(error),
         };
         match result {
@@ -422,7 +489,7 @@ async fn run_locate(args: &LocateArgs) -> Result<ExitCode, Error> {
     })
 }
 
-async fn run_create(args: &CreateArgs) -> Result<ExitCode, Error> {
+async fn run_create(dir: &Utf8Path, args: &CreateArgs) -> Result<ExitCode, Error> {
     let priority = args
         .priority
         .ok_or_else(|| Error::usage("--priority is required"))?;
@@ -438,7 +505,8 @@ async fn run_create(args: &CreateArgs) -> Result<ExitCode, Error> {
         .map(parse_csv)
         .unwrap_or_default();
     let tags: Vec<String> = args.tags.as_deref().map(parse_csv).unwrap_or_default();
-    let repo = open_repo().await?;
+    let repo = open_repo(dir).await?;
+    let cwd = current_dir()?;
     let created = create_entry(
         &repo,
         &NewEntry {
@@ -448,9 +516,13 @@ async fn run_create(args: &CreateArgs) -> Result<ExitCode, Error> {
             blocked_by: &blocked,
             note: &args.note,
             locations: &args.locations,
+            cwd: &cwd,
         },
     )
     .await?;
+    for location in &created.rewritten {
+        eprintln!("location: {}", location.display());
+    }
     for warning in &created.warnings {
         eprintln!("warning: {warning}");
     }
@@ -465,11 +537,11 @@ async fn run_create(args: &CreateArgs) -> Result<ExitCode, Error> {
     Ok(ExitCode::SUCCESS)
 }
 
-async fn run_rm(args: &RmArgs) -> Result<ExitCode, Error> {
+async fn run_rm(dir: &Utf8Path, args: &RmArgs) -> Result<ExitCode, Error> {
     if args.ids.is_empty() {
         return Err(Error::usage("at least one id is required"));
     }
-    let repo = open_repo().await?;
+    let repo = open_repo(dir).await?;
     for removed in remove_entries(&repo, &args.ids).await? {
         println!("removed {}", removed.id);
         if !removed.dependents.is_empty() {
@@ -511,33 +583,48 @@ fn report_outcomes(outcomes: &[Outcome], done: &str, already: &str) -> ExitCode 
     }
 }
 
-async fn run_resolve(args: &ResolveArgs) -> Result<ExitCode, Error> {
+async fn run_resolve(dir: &Utf8Path, args: &ResolveArgs) -> Result<ExitCode, Error> {
     if args.ids.is_empty() {
         return Err(Error::usage("at least one id is required"));
     }
     if args.note.as_deref().is_some_and(|n| n.trim().is_empty()) {
         return Err(Error::usage("--note must not be empty"));
     }
-    let repo = open_repo().await?;
+    let repo = open_repo(dir).await?;
     reject_legacy_refs(&repo).await?;
     let outcomes = resolve_entries(&repo, &args.ids, args.note.as_deref()).await;
     Ok(report_outcomes(&outcomes, "resolved", "resolved"))
 }
 
-async fn run_reopen(args: &IdsArgs) -> Result<ExitCode, Error> {
+async fn run_reopen(dir: &Utf8Path, args: &IdsArgs) -> Result<ExitCode, Error> {
     if args.ids.is_empty() {
         return Err(Error::usage("at least one id is required"));
     }
-    let repo = open_repo().await?;
+    let repo = open_repo(dir).await?;
     reject_legacy_refs(&repo).await?;
     let outcomes = reopen_entries(&repo, &args.ids).await;
     Ok(report_outcomes(&outcomes, "reopened", "open"))
 }
 
-async fn run_tags(args: &TagsArgs) -> Result<ExitCode, Error> {
-    let config = Config::load(&backlog_dir()?).await?;
+async fn run_tags(dir: &Utf8Path, args: &TagsArgs) -> Result<ExitCode, Error> {
+    let config = Config::load(dir).await?;
     if !args.of.is_empty() {
-        let locations: Vec<Location> = args.of.iter().map(|spec| Location::parse(spec)).collect();
+        let root = optional_root(dir).await?;
+        let base = PathBase::new(root.as_deref(), &current_dir()?);
+        let git = root.map(crate::git::Git::new);
+        let mut locations: Vec<Location> = Vec::with_capacity(args.of.len());
+        for spec in &args.of {
+            let parsed = Location::parse(spec);
+            let path = match &git {
+                Some(git) => base.existing_or_first(git, &parsed.path).await?,
+                None => base
+                    .query(&parsed.path)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default(),
+            };
+            locations.push(Location { path, ..parsed });
+        }
         let scope = Scope::new(&config);
         if args.raw {
             print_json(&crate::tags::of_json(&scope, &locations))?;
@@ -554,8 +641,8 @@ async fn run_tags(args: &TagsArgs) -> Result<ExitCode, Error> {
     Ok(ExitCode::SUCCESS)
 }
 
-async fn run_edit(args: &EditArgs) -> Result<ExitCode, Error> {
-    let repo = open_repo().await?;
+async fn run_edit(dir: &Utf8Path, args: &EditArgs) -> Result<ExitCode, Error> {
+    let repo = open_repo(dir).await?;
     let given = args.tags.is_some()
         || args.priority.is_some()
         || args.note.is_some()
@@ -570,7 +657,7 @@ async fn run_edit(args: &EditArgs) -> Result<ExitCode, Error> {
         for warning in &adopted.warnings {
             eprintln!("warning: {warning}");
         }
-        println!("adopted {}", args.id);
+        println!("adopted {}", adopted.entry.id);
         return Ok(ExitCode::SUCCESS);
     }
     let changes = Changes {
@@ -579,12 +666,16 @@ async fn run_edit(args: &EditArgs) -> Result<ExitCode, Error> {
         note: args.note.clone(),
         blocked_by: args.blocked_by.as_deref().map(parse_csv),
         locations: (!args.locations.is_empty()).then(|| args.locations.clone()),
+        cwd: current_dir()?,
     };
     let edited = edit_entry(&repo, &args.id, &changes).await?;
+    for location in &edited.rewritten {
+        eprintln!("location: {}", location.display());
+    }
     for warning in &edited.warnings {
         eprintln!("warning: {warning}");
     }
-    println!("edited {}", args.id);
+    println!("edited {}", edited.entry.id);
     Ok(ExitCode::SUCCESS)
 }
 
@@ -605,8 +696,8 @@ fn counts(findings: &[Finding]) -> (usize, usize) {
     (errors, findings.len() - errors)
 }
 
-async fn run_check(args: &CheckArgs) -> Result<ExitCode, Error> {
-    let findings = check_backlog(&backlog_dir()?, args.staged).await;
+async fn run_check(dir: &Utf8Path, args: &CheckArgs) -> Result<ExitCode, Error> {
+    let findings = check_backlog(dir, args.staged).await;
     if args.raw {
         print_json(&findings)?;
     } else {
@@ -619,8 +710,8 @@ async fn run_check(args: &CheckArgs) -> Result<ExitCode, Error> {
     })
 }
 
-async fn run_gc_refs(args: &DryArgs) -> Result<ExitCode, Error> {
-    let repo = open_repo().await?;
+async fn run_gc_refs(dir: &Utf8Path, args: &DryArgs) -> Result<ExitCode, Error> {
+    let repo = open_repo(dir).await?;
     let orphans = orphan_pin_refs(&repo).await?;
     let verb = if args.dry { "would delete" } else { "deleted" };
     for orphan in &orphans {
@@ -634,8 +725,8 @@ async fn run_gc_refs(args: &DryArgs) -> Result<ExitCode, Error> {
     Ok(ExitCode::SUCCESS)
 }
 
-async fn run_repair_refs(args: &DryArgs) -> Result<ExitCode, Error> {
-    let repo = open_repo().await?;
+async fn run_repair_refs(dir: &Utf8Path, args: &DryArgs) -> Result<ExitCode, Error> {
+    let repo = open_repo(dir).await?;
     let results = repair_refs(&repo, args.dry).await?;
     let verb = if args.dry { "would create" } else { "created" };
     for r in results.iter().filter(|r| r.status == RepairStatus::Created) {
@@ -678,9 +769,27 @@ fn hook_failure(error: &crate::hook::HookError) -> ExitCode {
     ExitCode::FAILURE
 }
 
+async fn warn_if_too_old(dir: &Utf8Path, skipped: &str) -> bool {
+    match Config::enforce_min_version(dir).await {
+        Err(Error::TooOld { required, current }) => {
+            eprintln!(
+                "backlog: this repository requires backlog {required} or later (found {current}); {skipped} is skipped. Run `backlog self update`."
+            );
+            true
+        }
+        Ok(()) | Err(_) => false,
+    }
+}
+
 async fn run_hook_pre() -> Result<ExitCode, Error> {
     let input = read_stdin().await?;
-    let outcome = HookEnv::from_process().and_then(|env| run_pre(&input, &env));
+    let env = HookEnv::from_process();
+    if let Ok(env) = &env
+        && let Ok(payload) = serde_json::from_str(&input)
+    {
+        warn_if_too_old(&hook_backlog_dir(&payload, env), "the backlog hook").await;
+    }
+    let outcome = env.and_then(|env| run_pre(&input, &env));
     match outcome {
         Ok(Some(line)) => {
             println!("{line}");
@@ -697,6 +806,9 @@ async fn run_hook_post() -> Result<ExitCode, Error> {
     let outcome = tokio::task::spawn_blocking(move || {
         let env = HookEnv::from_process()?;
         run_post(&input, &env, |dir| {
+            if handle.block_on(warn_if_too_old(dir, "the backlog check")) {
+                return Ok(Vec::new());
+            }
             let findings = handle.block_on(check_backlog(dir, false));
             Ok(findings
                 .into_iter()
@@ -727,10 +839,7 @@ async fn run_hook_pre_commit(backlog_rel: &str) -> Result<ExitCode, Error> {
         return Ok(ExitCode::SUCCESS);
     }
     let dir = top.join(backlog_rel);
-    if let Err(Error::TooOld { required, current }) = Config::load(&dir).await {
-        eprintln!(
-            "backlog: this repository requires backlog {required} or later (found {current}); skipping the backlog check. Run `backlog self update`."
-        );
+    if warn_if_too_old(&dir, "the backlog check").await {
         return Ok(ExitCode::SUCCESS);
     }
     let findings = check_backlog(&dir, true).await;
@@ -751,21 +860,33 @@ async fn run_hook_pre_commit(backlog_rel: &str) -> Result<ExitCode, Error> {
     Ok(ExitCode::FAILURE)
 }
 
+async fn dispatch_backlog(command: &BacklogCommand, dir: &Utf8Path) -> Result<ExitCode, Error> {
+    match command {
+        BacklogCommand::List(args) => run_query(dir, &args.filters, None).await,
+        BacklogCommand::Search(args) => {
+            let query = args.query.join(" ");
+            run_query(dir, &args.filters, Some((&query, args.regex))).await
+        }
+        BacklogCommand::Show(args) => run_show(dir, args).await,
+        BacklogCommand::Locate(args) => run_locate(dir, args).await,
+        BacklogCommand::Create(args) => run_create(dir, args).await,
+        BacklogCommand::Edit(args) => run_edit(dir, args).await,
+        BacklogCommand::Resolve(args) => run_resolve(dir, args).await,
+        BacklogCommand::Reopen(args) => run_reopen(dir, args).await,
+        BacklogCommand::Rm(args) => run_rm(dir, args).await,
+        BacklogCommand::Tags(args) => run_tags(dir, args).await,
+        BacklogCommand::Check(args) => run_check(dir, args).await,
+        BacklogCommand::GcRefs(args) => run_gc_refs(dir, args).await,
+        BacklogCommand::RepairRefs(args) => run_repair_refs(dir, args).await,
+    }
+}
+
 pub async fn dispatch(command: &Command) -> Result<ExitCode, Error> {
     match command {
-        Command::List(args) => run_query(&args.filters, None).await,
-        Command::Search(args) => run_query(&args.filters, Some((&args.query, args.regex))).await,
-        Command::Show(args) => run_show(args).await,
-        Command::Locate(args) => run_locate(args).await,
-        Command::Create(args) => run_create(args).await,
-        Command::Edit(args) => run_edit(args).await,
-        Command::Resolve(args) => run_resolve(args).await,
-        Command::Reopen(args) => run_reopen(args).await,
-        Command::Rm(args) => run_rm(args).await,
-        Command::Tags(args) => run_tags(args).await,
-        Command::Check(args) => run_check(args).await,
-        Command::GcRefs(args) => run_gc_refs(args).await,
-        Command::RepairRefs(args) => run_repair_refs(args).await,
+        Command::Backlog(command) => {
+            let dir = locate_checked().await?;
+            dispatch_backlog(command, &dir).await
+        }
         Command::Init(args) => crate::init::run(args.clone())
             .await
             .map(|()| ExitCode::SUCCESS),

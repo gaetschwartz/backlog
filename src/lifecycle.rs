@@ -1,5 +1,6 @@
 use crate::config::Config;
 use crate::error::Error;
+use crate::ids;
 use crate::lock::with_entry_lock;
 use crate::ops::whole_second_now;
 use crate::repo::Repo;
@@ -66,26 +67,32 @@ async fn reopen_locked(repo: &Repo, id: &str) -> Result<Transition, Error> {
     Ok(Transition::Applied)
 }
 
-pub async fn resolve_entries(repo: &Repo, ids: &[String], note: Option<&str>) -> Vec<Outcome> {
-    let mut outcomes = Vec::with_capacity(ids.len());
-    for id in ids {
-        let result = with_entry_lock(repo, id, resolve_locked(repo, id, note)).await;
-        outcomes.push(Outcome {
-            id: id.clone(),
-            result,
-        });
+pub async fn resolve_entries(repo: &Repo, inputs: &[String], note: Option<&str>) -> Vec<Outcome> {
+    let mut outcomes = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let (id, result) = match ids::resolve(&repo.dir, input) {
+            Ok(id) => {
+                let result = with_entry_lock(repo, &id, resolve_locked(repo, &id, note)).await;
+                (id, result)
+            }
+            Err(error) => (input.clone(), Err(error)),
+        };
+        outcomes.push(Outcome { id, result });
     }
     outcomes
 }
 
-pub async fn reopen_entries(repo: &Repo, ids: &[String]) -> Vec<Outcome> {
-    let mut outcomes = Vec::with_capacity(ids.len());
-    for id in ids {
-        let result = with_entry_lock(repo, id, reopen_locked(repo, id)).await;
-        outcomes.push(Outcome {
-            id: id.clone(),
-            result,
-        });
+pub async fn reopen_entries(repo: &Repo, inputs: &[String]) -> Vec<Outcome> {
+    let mut outcomes = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let (id, result) = match ids::resolve(&repo.dir, input) {
+            Ok(id) => {
+                let result = with_entry_lock(repo, &id, reopen_locked(repo, &id)).await;
+                (id, result)
+            }
+            Err(error) => (input.clone(), Err(error)),
+        };
+        outcomes.push(Outcome { id, result });
     }
     outcomes
 }

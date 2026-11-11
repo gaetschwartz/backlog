@@ -348,7 +348,7 @@ fn resolve_and_reopen_refuse_an_entry_that_is_invalid_under_the_config() {
 }
 
 #[test]
-fn reopen_refuses_an_entry_that_the_config_no_longer_allows() {
+fn reopen_works_on_an_entry_whose_tag_left_the_vocabulary() {
     let f = fixture("schema = 2\ntags = [\"ingest\", \"ui\"]\n");
     ok(
         f.path(),
@@ -373,12 +373,13 @@ fn reopen_refuses_an_entry_that_the_config_no_longer_allows() {
         "schema = 2\ntags = [\"ingest\"]\n",
     )
     .expect("write");
-    let resolved = f.text(&id);
-    let out = run(f.path(), &["reopen", &id]);
-    assert_eq!(out.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(stderr.contains(&format!("backlog edit {id}")), "{stderr}");
-    assert_eq!(f.text(&id), resolved);
+    assert_eq!(ok(f.path(), &["reopen", &id]), format!("reopened {id}\n"));
+    assert_eq!(
+        ok(f.path(), &["check"]),
+        format!(
+            "warning: {id}.toml: tag \"ui\" is no longer in the configured tags\n0 errors, 1 warnings\n"
+        )
+    );
 }
 
 const SKILL: &str = ".claude/skills/backlog/SKILL.md";

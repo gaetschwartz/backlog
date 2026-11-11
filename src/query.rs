@@ -304,7 +304,7 @@ pub struct Query {
     pub commit: Option<String>,
     pub since: Option<Timestamp>,
     pub until: Option<Timestamp>,
-    pub path: Option<String>,
+    pub path: Option<Vec<String>>,
     pub globs: Option<PathMatcher>,
     pub search: Option<Needle>,
 }
@@ -329,10 +329,12 @@ impl Query {
                 .is_none_or(|prefix| entry.added_at_commit.as_str().starts_with(prefix))
             && self.since.is_none_or(|since| entry.added >= since)
             && self.until.is_none_or(|until| entry.added <= until)
-            && self
-                .path
-                .as_ref()
-                .is_none_or(|part| entry.locations.iter().any(|l| l.path.contains(part)))
+            && self.path.as_ref().is_none_or(|part| {
+                entry.locations.iter().any(|l| {
+                    let stored = crate::pathspec::lexical(&l.path);
+                    part.iter().any(|form| stored.contains(form.as_str()))
+                })
+            })
             && self
                 .globs
                 .as_ref()

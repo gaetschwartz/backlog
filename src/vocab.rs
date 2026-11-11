@@ -219,3 +219,35 @@ impl Serialize for Vocabulary {
         map.end()
     }
 }
+
+pub fn unlisted_problem(tag: &str) -> String {
+    format!("{tag} is not in the configured tags")
+}
+
+/// Tags of `tags` that a closed `vocabulary` does not list; a free vocabulary lists everything.
+pub fn unlisted_tags<'a>(vocabulary: Option<&Vocabulary>, tags: &'a [String]) -> Vec<&'a str> {
+    let Some(vocabulary) = vocabulary else {
+        return Vec::new();
+    };
+    tags.iter()
+        .map(String::as_str)
+        .filter(|tag| !vocabulary.contains(tag))
+        .collect()
+}
+
+/// Membership errors for the tags being added to an entry.
+pub fn added_tag_problems(
+    vocabulary: Option<&Vocabulary>,
+    tags: &[String],
+    already: &[String],
+) -> Vec<String> {
+    let added: Vec<String> = tags
+        .iter()
+        .filter(|tag| !already.contains(tag))
+        .cloned()
+        .collect();
+    unlisted_tags(vocabulary, &added)
+        .into_iter()
+        .map(|tag| format!("tags: {}", unlisted_problem(tag)))
+        .collect()
+}

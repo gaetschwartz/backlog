@@ -28,6 +28,18 @@ pub enum Error {
     InvalidId { id: String },
     #[oopsie("unknown id {id}")]
     UnknownId { id: String },
+    #[oopsie("{prefix} matches {matches}; give more characters")]
+    AmbiguousId { prefix: String, matches: String },
+    #[oopsie("{prefix}: id prefixes need at least {min} characters")]
+    IdPrefixTooShort { prefix: String, min: usize },
+    #[oopsie("no backlog found from {cwd} (looked for backlog/.config.toml upward)")]
+    NoBacklog { cwd: Utf8PathBuf },
+    #[oopsie(
+        "no backlog found from {cwd} (looked for backlog/.config.toml upward; not inside a git repository)"
+    )]
+    NoBacklogOutsideGit { cwd: Utf8PathBuf },
+    #[oopsie("skipped {count} file(s) that are not usable entries: {files}")]
+    UnsupportedEntries { count: usize, files: String },
     #[oopsie("{id}.toml is not a usable entry")]
     NotUsable { id: String },
     #[oopsie("{id} is not an entry file")]
@@ -160,6 +172,16 @@ impl Error {
             Self::TooOld { .. } => {
                 vec!["run `backlog self update` or reinstall from the release page".to_owned()]
             }
+            Self::NoBacklog { .. } | Self::NoBacklogOutsideGit { .. } => {
+                vec!["run backlog init in the repository root".to_owned()]
+            }
+            Self::UnsupportedEntries { .. } => {
+                vec![
+                    CHECK_HINT.to_owned(),
+                    "run `backlog self update`".to_owned(),
+                ]
+            }
+            Self::AmbiguousId { .. } | Self::IdPrefixTooShort { .. } => Vec::new(),
             Self::LegacyRefs { .. } => vec![MIGRATE_HINT.to_owned()],
             Self::SealMismatch { .. } => vec![SEAL_GUIDANCE.to_owned()],
             Self::CannotCreate { problems }

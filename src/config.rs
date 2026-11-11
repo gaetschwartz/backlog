@@ -52,6 +52,21 @@ struct RawConfig {
     install: Option<Install>,
 }
 
+fn check_min_version(table: &toml::Table) -> Result<(), Error> {
+    let required = table
+        .get("min_version")
+        .and_then(toml::Value::as_str)
+        .and_then(Version::parse);
+    let current = Version::current();
+    match required {
+        Some(required) if current < required => Err(Error::TooOld {
+            required: required.to_string(),
+            current: current.to_string(),
+        }),
+        Some(_) | None => Ok(()),
+    }
+}
+
 const fn is_zero(n: &usize) -> bool {
     *n == 0
 }
@@ -100,7 +115,22 @@ impl Config {
         problems
     }
 
+    /// Structural validation: tag membership in the closed set is not checked.
     pub fn validation<'a>(
+        &'a self,
+        ids: Option<&'a [EntryId]>,
+        ignore_seal: bool,
+    ) -> Validation<'a> {
+        Validation {
+            vocabulary: None,
+            tags_required: self.tags_required,
+            ids,
+            ignore_seal,
+        }
+    }
+
+    /// Structural validation that also holds every tag to the closed set.
+    pub fn strict_validation<'a>(
         &'a self,
         ids: Option<&'a [EntryId]>,
         ignore_seal: bool,
@@ -131,19 +161,7 @@ impl Config {
             source,
         };
         let table: toml::Table = text.parse().map_err(parse_error)?;
-        if let Some(required) = table
-            .get("min_version")
-            .and_then(toml::Value::as_str)
-            .and_then(Version::parse)
-        {
-            let current = Version::current();
-            if current < required {
-                return Err(Error::TooOld {
-                    required: required.to_string(),
-                    current: current.to_string(),
-                });
-            }
-        }
+        check_min_version(&table)?;
         let raw: RawConfig = toml::from_str(text).map_err(parse_error)?;
         let mut problems = Vec::new();
         let (schema, tags, tags_required) = match raw.areas {
@@ -183,6 +201,20 @@ impl Config {
                 label: label.to_owned(),
                 problems,
             })
+        }
+    }
+
+    /// Refuses when the config of `dir` asks for a newer binary; a missing or unparsable config is left to the command to report.
+    pub async fn enforce_min_version(dir: &Utf8Path) -> Result<(), Error> {
+        let path = dir.join(CONFIG_FILE);
+        let text = match tokio::fs::read_to_string(&path).await {
+            Ok(text) => text,
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(source) => return Err(Error::Io { path, source }),
+        };
+        match text.parse::<toml::Table>() {
+            Ok(table) => check_min_version(&table),
+            Err(_) => Ok(()),
         }
     }
 

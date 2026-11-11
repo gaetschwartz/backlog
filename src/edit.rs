@@ -1,10 +1,14 @@
+use camino::Utf8PathBuf;
+
 use crate::check::{EntryContext, Level, entry_findings};
 use crate::config::Config;
 use crate::deps::{cycle_problems, cycle_through};
 use crate::entry::{CommitSha, EntryId, Location};
 use crate::error::Error;
+use crate::ids;
 use crate::lock::with_entry_lock;
 use crate::ops::scope_outcome;
+use crate::pathspec::PathBase;
 use crate::refs::{pin_ref, pinned_commits, reject_legacy_refs, tracked_version};
 use crate::repo::Repo;
 use crate::resolve::check_new_location;
@@ -13,27 +17,36 @@ use crate::scope::Scope;
 use crate::store::{
     entry_path, find_entry, parse_entry, read_all, read_files, write_atomic, write_entry,
 };
-use crate::vocab::normalize_tags;
+use crate::vocab::{added_tag_problems, normalize_tags};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Changes {
     pub tags: Option<Vec<String>>,
     pub priority: Option<i64>,
     pub note: Option<String>,
     pub blocked_by: Option<Vec<String>>,
     pub locations: Option<Vec<String>>,
+    pub cwd: Utf8PathBuf,
 }
 
 pub struct Edited {
     pub entry: Entry,
+    pub rewritten: Vec<Location>,
     pub warnings: Vec<String>,
 }
 
-pub async fn edit_entry(repo: &Repo, id: &str, changes: &Changes) -> Result<Edited, Error> {
+pub async fn edit_entry(repo: &Repo, input: &str, changes: &Changes) -> Result<Edited, Error> {
+    let id = ids::resolve(&repo.dir, input)?;
+    let mut changes = changes.clone();
     if changes.locations.is_some() {
         reject_legacy_refs(repo).await?;
     }
-    with_entry_lock(repo, id, edit_locked(repo, id, changes)).await
+    changes.blocked_by = changes
+        .blocked_by
+        .take()
+        .map(|given| ids::resolve_blockers(&repo.dir, &given))
+        .transpose()?;
+    with_entry_lock(repo, &id, edit_locked(repo, &id, &changes)).await
 }
 
 async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Edited, Error> {
@@ -49,29 +62,36 @@ async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Edited,
     if patch_empty && changes.locations.is_none() {
         return Err(Error::NothingToEdit);
     }
-    let locations: Option<Vec<Location>> = changes
-        .locations
-        .as_ref()
-        .map(|specs| specs.iter().map(|s| Location::parse(s)).collect());
+    let mut rewritten = Vec::new();
+    let mut locations: Option<Vec<Location>> = None;
+    if let Some(specs) = &changes.locations {
+        if specs.is_empty() {
+            return Err(Error::CannotEdit {
+                problems: vec!["at least one location is required".to_owned()],
+            });
+        }
+        let base = PathBase::new(Some(repo.root()), &changes.cwd);
+        let resolved = base
+            .resolve(&repo.git, specs)
+            .await?
+            .map_err(|problems| Error::CannotEdit { problems })?;
+        let mut location_problems = Vec::new();
+        for location in &resolved.locations {
+            location_problems.extend(check_new_location(&repo.git, location).await?);
+        }
+        if !location_problems.is_empty() {
+            return Err(Error::CannotEdit {
+                problems: location_problems,
+            });
+        }
+        rewritten = resolved.rewritten;
+        locations = Some(resolved.locations);
+    }
     let head = if locations.is_some() {
         Some(repo.git.head_sha().await?)
     } else {
         None
     };
-    let mut location_problems = Vec::new();
-    if let Some(locations) = &locations {
-        if locations.is_empty() {
-            location_problems.push("at least one location is required".to_owned());
-        }
-        for location in locations {
-            location_problems.extend(check_new_location(&repo.git, location).await?);
-        }
-    }
-    if !location_problems.is_empty() {
-        return Err(Error::CannotEdit {
-            problems: location_problems,
-        });
-    }
     let mut edited = current.clone();
     if let Some(tags) = &changes.tags {
         edited.tags = normalize_tags(tags).map_err(|problems| Error::CannotEdit { problems })?;
@@ -89,11 +109,16 @@ async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Edited,
         edited.locations = locations;
         edited.added_at_commit = CommitSha::new(head.clone());
     }
-    let others = read_all(&repo.dir).await;
+    let others = read_all(&repo.dir).await?;
     let ids: Vec<EntryId> = others.iter().map(|e| e.id.clone()).collect();
     let options = config.validation(Some(&ids), false);
     let sealed = edited.sealed();
     let mut problems = sealed.validate(&options);
+    problems.extend(added_tag_problems(
+        config.tags.as_ref(),
+        &sealed.tags,
+        &current.tags,
+    ));
     if changes.blocked_by.is_some() {
         problems.extend(cycle_check(others, &sealed));
     }
@@ -123,6 +148,7 @@ async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Edited,
     }
     Ok(Edited {
         entry: sealed,
+        rewritten,
         warnings,
     })
 }
@@ -140,9 +166,10 @@ pub struct Adopted {
     pub warnings: Vec<String>,
 }
 
-pub async fn adopt_entry(repo: &Repo, id: &str) -> Result<Adopted, Error> {
+pub async fn adopt_entry(repo: &Repo, input: &str) -> Result<Adopted, Error> {
+    let id = ids::resolve(&repo.dir, input)?;
     reject_legacy_refs(repo).await?;
-    with_entry_lock(repo, id, adopt_locked(repo, id)).await
+    with_entry_lock(repo, &id, adopt_locked(repo, &id)).await
 }
 
 fn identity_problems(entry: &Entry, tracked: Option<&Entry>, pinned: &[&str]) -> Vec<String> {
@@ -200,6 +227,11 @@ async fn adopt_locked(repo: &Repo, id: &str) -> Result<Adopted, Error> {
     };
     let findings = entry_findings(repo, &entry, id, &context).await?;
     let tracked = tracked_version(repo, &repo.entry_rel(id)).await?;
+    let vocabulary = added_tag_problems(
+        config.tags.as_ref(),
+        &entry.tags,
+        tracked.as_ref().map_or(&[][..], |t| t.tags.as_slice()),
+    );
     let pinned: Vec<&str> = pinned_commits(&refs, id).collect();
     let has_errors = findings.iter().any(|(level, _)| *level == Level::Error);
     let identity = if has_errors {
@@ -220,6 +252,7 @@ async fn adopt_locked(repo: &Repo, id: &str) -> Result<Adopted, Error> {
         .iter()
         .filter(|(level, _)| *level == Level::Error)
         .map(|(_, m)| m.clone())
+        .chain(vocabulary)
         .chain(identity)
         .chain(cycle)
         .collect();

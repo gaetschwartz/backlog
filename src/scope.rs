@@ -9,7 +9,8 @@ fn build_glob(pattern: &str) -> Result<Glob, globset::Error> {
 }
 
 fn location_matches(set: &GlobSet, location: &Location) -> bool {
-    let path = location.path.trim_end_matches('/');
+    let stored = crate::pathspec::lexical(&location.path);
+    let path = stored.trim_end_matches('/');
     set.is_match(path) || (location.start.is_none() && set.is_match(format!("{path}/")))
 }
 

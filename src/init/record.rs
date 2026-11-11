@@ -48,6 +48,7 @@ pub fn plan(
     install: &Install,
     min_version: Version,
     tags_if_new: Option<&TagSetup>,
+    raise_min_version: bool,
 ) -> Result<FeaturePlan, Error> {
     let path = dir.join(CONFIG_FILE);
     let Some(text) =
@@ -81,7 +82,10 @@ pub fn plan(
     };
     let config = Config::parse(&text, path.as_str())?;
     let installed = config.install.as_ref() == Some(install);
-    let versioned = config.min_version.is_some();
+    let versioned = match config.required_version() {
+        Some(recorded) => !raise_min_version || recorded >= min_version,
+        None => false,
+    };
     if installed && versioned {
         return Ok(FeaturePlan::up_to_date());
     }

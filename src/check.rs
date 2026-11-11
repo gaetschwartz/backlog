@@ -18,7 +18,7 @@ use crate::resolve::resolve_location;
 use crate::schema::{Entry, LATEST};
 use crate::scope::Scope;
 use crate::store::{FileEntry, is_entry_name, read_files, stem_of, stray_files, symlinked_files};
-use crate::vocab::OutOfScope;
+use crate::vocab::{OutOfScope, unlisted_tags};
 
 const SYMLINK_MODE: &str = "120000";
 
@@ -71,6 +71,12 @@ pub async fn entry_findings(
         findings.push((
             Level::Error,
             format!("id: {:?} does not match the file name", entry.id.as_str()),
+        ));
+    }
+    for tag in unlisted_tags(context.config.tags.as_ref(), &entry.tags) {
+        findings.push((
+            Level::Warning,
+            format!("tag {tag:?} is no longer in the configured tags"),
         ));
     }
     if !problems.is_empty() {

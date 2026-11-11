@@ -14,7 +14,7 @@ use clap::Args;
 use serde::Serialize;
 
 use crate::config::{CONFIG_SCHEMA, Config};
-use crate::dir::{CONFIG_FILE, DEFAULT_DIR_NAME, backlog_dir, configured_dir_from_env};
+use crate::dir::{CONFIG_FILE, DEFAULT_DIR_NAME, configured_dir_from_env, locate_with};
 use crate::error::Error;
 use crate::init::refresh::{self, FileStatus, ManagedFile};
 use crate::refs::{convert_flat_refs, legacy_refs};
@@ -85,17 +85,23 @@ fn looks_like_backlog_dir(candidate: &Utf8Path) -> bool {
     false
 }
 
-fn locate(cwd: &Utf8Path) -> Utf8PathBuf {
-    if let Some(configured) = configured_dir_from_env() {
-        return backlog_dir(cwd, Some(&configured));
+fn locate(cwd: &Utf8Path) -> Result<Utf8PathBuf, Error> {
+    let found = locate_with(cwd, configured_dir_from_env().as_deref()).map_err(|source| {
+        Error::wrap(
+            format!("cannot use the pointer file {}", source.path()),
+            source,
+        )
+    })?;
+    if let Some(found) = found {
+        return Ok(found);
     }
     for ancestor in cwd.ancestors() {
         let candidate = ancestor.join(DEFAULT_DIR_NAME);
         if looks_like_backlog_dir(&candidate) {
-            return candidate;
+            return Ok(candidate);
         }
     }
-    cwd.join(DEFAULT_DIR_NAME)
+    Ok(cwd.join(DEFAULT_DIR_NAME))
 }
 
 fn current_dir() -> Result<Utf8PathBuf, Error> {
@@ -301,7 +307,7 @@ async fn migrate_dir(
 }
 
 pub async fn run(args: &MigrateArgs) -> Result<ExitCode, Error> {
-    let dir = locate(&current_dir()?);
+    let dir = locate(&current_dir()?)?;
     #[cfg(feature = "legacy-migrate")]
     let legacy_ran = if nuon::present(&dir) {
         nuon::run(&dir, args.dry_run, args.remove_vendored).await?;

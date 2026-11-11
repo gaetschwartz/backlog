@@ -4,6 +4,7 @@ pub mod error;
 pub mod files;
 pub mod git_hook;
 pub mod json;
+pub mod pointer;
 pub mod prompt;
 pub mod record;
 pub mod refresh;
@@ -25,6 +26,7 @@ use crate::git::{self, Git};
 use crate::version::Version;
 use crate::vocab::normalize_ordered;
 
+const SEPARATOR: char = std::path::MAIN_SEPARATOR;
 const LABEL_GIT_HOOK: &str = "cannot install the git hook";
 const LABEL_CLAUDE_HOOK: &str = "cannot update the Claude Code settings";
 const LABEL_SKILL: &str = "cannot install the Claude Code skill";
@@ -62,6 +64,7 @@ pub struct InitArgs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
     Config,
+    Pointer,
     GitHook,
     ClaudeHook,
     Skill,
@@ -71,6 +74,7 @@ impl Feature {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Config => "config",
+            Self::Pointer => "pointer",
             Self::GitHook => "git hook",
             Self::ClaudeHook => "claude hook",
             Self::Skill => "skill",
@@ -80,6 +84,7 @@ impl Feature {
     pub const fn key(self) -> &'static str {
         match self {
             Self::Config => "config",
+            Self::Pointer => "pointer",
             Self::GitHook => "git_hook",
             Self::ClaudeHook => "claude_hook",
             Self::Skill => "skill",
@@ -174,7 +179,7 @@ pub fn write_install_record(
     install: &Install,
     min_version: Version,
 ) -> Result<Outcome, Error> {
-    let plan = record::plan(backlog_dir, install, min_version, None)?;
+    let plan = record::plan(backlog_dir, install, min_version, None, false)?;
     apply_plan(&plan, LABEL_RECORD)
 }
 
@@ -210,11 +215,14 @@ fn resolve_dir(
     if let Some(configured) = dir::configured_dir_from_env() {
         return within_root(root, &dir::backlog_dir(cwd, Some(&configured)));
     }
-    let existing = cwd
-        .ancestors()
-        .take_while(|ancestor| ancestor.starts_with(root))
-        .map(|ancestor| ancestor.join(DEFAULT_DIR_NAME))
-        .find(|candidate| candidate.join(CONFIG_FILE).is_file());
+    let existing = dir::find_upward(cwd)
+        .map_err(|source| {
+            Error::wrap(
+                format!("cannot use the pointer file {}", source.path()),
+                source,
+            )
+        })?
+        .filter(|found| found.starts_with(root));
     if let Some(found) = existing {
         return Ok(found);
     }
@@ -324,6 +332,19 @@ pub async fn execute(
     let mut asker = Asker::new(args.yes, prompter);
 
     let dir = resolve_dir(args, &cwd, &root, &mut asker)?;
+    let custom_dir = dir != root.join(DEFAULT_DIR_NAME);
+    if custom_dir && root.join(DEFAULT_DIR_NAME).join(CONFIG_FILE).is_file() {
+        return Err(Error::usage_with_help(
+            format!(
+                "{DEFAULT_DIR_NAME}/{CONFIG_FILE} already exists; --dir {} would create a second backlog",
+                dir.strip_prefix(&root).map_or_else(
+                    |_| dir.to_string(),
+                    |rel| rel.as_str().replace(SEPARATOR, "/")
+                )
+            ),
+            "drop --dir to keep using it, or move it away first",
+        ));
+    }
     let existing = if dir.join(CONFIG_FILE).exists() {
         Some(Config::load(&dir).await?)
     } else {
@@ -370,11 +391,20 @@ pub async fn execute(
         .map(|rel| rel.as_str().replace('\\', "/"))
         .unwrap_or_default();
     let disabled = || FeaturePlan::skipped(SkipReason::Disabled);
-    let plans = vec![
-        (
-            Feature::Config,
-            record::plan(&dir, &install, Version::current(), tag_setup.as_ref())?,
-        ),
+    let mut plans = vec![(
+        Feature::Config,
+        record::plan(
+            &dir,
+            &install,
+            Version::current(),
+            tag_setup.as_ref(),
+            custom_dir,
+        )?,
+    )];
+    if custom_dir {
+        plans.push((Feature::Pointer, pointer::plan(&root, &dir)?));
+    }
+    plans.extend([
         (
             Feature::GitHook,
             if install.git_hook {
@@ -405,7 +435,7 @@ pub async fn execute(
                 disabled()
             },
         ),
-    ];
+    ]);
 
     print_plan(style, &root, &plans, &notes);
     let outcomes = |plans: &[(Feature, FeaturePlan)]| -> Vec<(Feature, Outcome)> {

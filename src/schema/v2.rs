@@ -238,7 +238,7 @@ impl Entry {
             if let Some(problem) = tag_problem(tag) {
                 problems.push(format!("tags: {problem}"));
             } else if options.vocabulary.is_some_and(|v| !v.contains(tag)) {
-                problems.push(format!("tags: {tag} is not in the configured tags"));
+                problems.push(format!("tags: {}", crate::vocab::unlisted_problem(tag)));
             }
             if self.tags[..index].contains(tag) {
                 problems.push(format!("tags: duplicate tag {tag:?}"));

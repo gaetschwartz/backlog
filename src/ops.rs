@@ -1,12 +1,15 @@
 use std::collections::HashSet;
 
+use camino::Utf8Path;
 use jiff::Timestamp;
 
 use crate::config::Config;
 use crate::deps::dependents_of;
-use crate::entry::{CommitSha, EntryId, Location, is_valid_id};
+use crate::entry::{CommitSha, EntryId, Location};
 use crate::error::Error;
+use crate::ids;
 use crate::lock::with_entry_lock;
+use crate::pathspec::PathBase;
 use crate::refs::{pin_ref, pinned_ids, reject_legacy_refs, unpin_unheld};
 use crate::repo::Repo;
 use crate::resolve::check_new_location;
@@ -21,11 +24,13 @@ pub struct NewEntry<'a> {
     pub blocked_by: &'a [String],
     pub note: &'a str,
     pub locations: &'a [String],
+    pub cwd: &'a Utf8Path,
     pub infer: bool,
 }
 
 pub struct Created {
     pub id: EntryId,
+    pub rewritten: Vec<Location>,
     pub tags: Vec<String>,
     pub inferred: Vec<String>,
     pub warnings: Vec<String>,
@@ -69,17 +74,18 @@ pub(crate) fn whole_second_now() -> Timestamp {
 pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<Created, Error> {
     let config = Config::load(&repo.dir).await?;
     reject_legacy_refs(repo).await?;
-    let parsed: Vec<Location> = new
-        .locations
-        .iter()
-        .map(|spec| Location::parse(spec))
-        .collect();
-    if parsed.is_empty() {
+    if new.locations.is_empty() {
         return Err(Error::usage_with_help(
             "at least one location is required",
             "path[:start[-end]]",
         ));
     }
+    let blockers = ids::resolve_blockers(&repo.dir, new.blocked_by)?;
+    let resolved = PathBase::new(Some(repo.root()), new.cwd)
+        .resolve(&repo.git, new.locations)
+        .await?
+        .map_err(|problems| Error::CannotCreate { problems })?;
+    let parsed = resolved.locations;
     let explicit = normalize_tags(new.tags).map_err(|problems| Error::CannotCreate { problems })?;
     let scope = Scope::new(&config);
     let inferred: Vec<String> = if new.infer {
@@ -97,7 +103,7 @@ pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<Created, Er
     if tags.len() < config.tags_required {
         return Err(missing_tags(&config, tags.len()));
     }
-    let existing = read_all(&repo.dir).await;
+    let existing = read_all(&repo.dir).await?;
     let ids: Vec<EntryId> = existing.iter().map(|e| e.id.clone()).collect();
     let mut taken: HashSet<String> = entry_ids_on_disk(&repo.dir).into_iter().collect();
     taken.extend(pinned_ids(&repo.git.pin_refs().await?));
@@ -111,13 +117,13 @@ pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<Created, Er
         tags: tags.clone(),
         priority: new.priority,
         note: new.note.to_owned(),
-        blocked_by: new.blocked_by.iter().map(EntryId::new).collect(),
+        blocked_by: blockers.iter().map(EntryId::new).collect(),
         seal: String::new(),
         locations: parsed.clone(),
         resolution: None,
     }
     .sealed();
-    let options = config.validation(Some(&ids), false);
+    let options = config.strict_validation(Some(&ids), false);
     let mut problems = entry.validate(&options);
     let (denied, warnings) = scope_outcome(&scope, &tags, &parsed);
     problems.extend(denied);
@@ -142,6 +148,7 @@ pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<Created, Er
     .await?;
     Ok(Created {
         id,
+        rewritten: resolved.rewritten,
         tags,
         inferred,
         warnings,
@@ -170,25 +177,16 @@ async fn verify_removable(repo: &Repo, id: &str) -> Result<(), Error> {
     }
 }
 
-pub async fn remove_entries(repo: &Repo, ids: &[String]) -> Result<Vec<Removed>, Error> {
-    let invalid: Vec<String> = ids
-        .iter()
-        .filter(|id| !is_valid_id(id))
-        .map(|id| format!("{id:?}"))
-        .collect();
-    if !invalid.is_empty() {
-        return Err(Error::InvalidId {
-            id: invalid.join(", "),
-        });
-    }
-    for id in ids {
+pub async fn remove_entries(repo: &Repo, inputs: &[String]) -> Result<Vec<Removed>, Error> {
+    let ids = ids::resolve_all(&repo.dir, inputs)?;
+    for id in &ids {
         verify_removable(repo, id).await?;
     }
     reject_legacy_refs(repo).await?;
-    let entries = read_all(&repo.dir).await;
+    let entries = read_all(&repo.dir).await?;
     let going: Vec<EntryId> = ids.iter().map(EntryId::new).collect();
     let mut removed = Vec::with_capacity(ids.len());
-    for id in ids {
+    for id in &ids {
         let dependents = dependents_of(&entries, &EntryId::new(id), &going)
             .iter()
             .map(ToString::to_string)
