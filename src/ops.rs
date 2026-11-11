@@ -177,6 +177,7 @@ pub struct Removed {
     pub kept: Vec<String>,
     pub dependents: Vec<String>,
     pub unparseable: bool,
+    pub staged: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,14 +245,15 @@ pub async fn remove_entries(
             .iter()
             .map(ToString::to_string)
             .collect();
-        let (kept, condition) = with_entry_lock(repo, id, async {
+        let (kept, condition, staged) = with_entry_lock(repo, id, async {
             let condition = verify_removable(repo, id, force).await?;
             let kept = unpin_unheld(repo, id).await?;
             let path = entry_path(&repo.dir, id)?;
             tokio::fs::remove_file(&path)
                 .await
                 .map_err(|source| Error::Io { path, source })?;
-            Ok((kept, condition))
+            let staged = crate::conflict::stage_deletion(repo, id).await?;
+            Ok((kept, condition, staged))
         })
         .await?;
         removed.push(Removed {
@@ -259,6 +261,7 @@ pub async fn remove_entries(
             kept,
             dependents,
             unparseable: condition == Condition::Unparseable,
+            staged,
         });
     }
     Ok(removed)

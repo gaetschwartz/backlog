@@ -133,7 +133,7 @@ fn a_tampered_entry_is_flagged_in_list_search_and_show() {
         assert_eq!(out.status.code(), Some(0), "{args:?}");
         assert_eq!(
             stderr(&out),
-            "1 entries fail their seal; run backlog check\n",
+            "1 entry fails its seal; run backlog check\n",
             "{args:?}"
         );
         let flagged: Vec<String> = stdout(&out)
@@ -240,7 +240,7 @@ fn content_message(id: &str) -> String {
 
 fn removed_message(id: &str) -> String {
     format!(
-        "{id} was removed on one side and edited on the other; keep it with git add backlog/{id}.toml, or drop it with backlog rm {id}"
+        "{id} was removed on one side and edited on the other; keep it with git add backlog/{id}.toml, or drop it with backlog rm {id} (it also stages the deletion)"
     )
 }
 
@@ -341,9 +341,11 @@ fn the_documented_recipe_resolves_every_conflict() {
 
     assert_eq!(
         ok(path, &["rm", &c.removed_there]),
-        format!("removed {}\n", c.removed_there)
+        format!(
+            "removed {id}\nstaged the deletion of backlog/{id}.toml\n",
+            id = c.removed_there
+        )
     );
-    git(path, &["add", &format!("backlog/{}.toml", c.removed_there)]);
 
     assert_eq!(ok(path, &["check"]), "0 errors, 0 warnings\n");
     let listed = json(path, &["list", "-r", "--sort", "id"]);
@@ -357,6 +359,54 @@ fn the_documented_recipe_resolves_every_conflict() {
         .collect();
     assert_eq!(ids, kept.iter().map(String::as_str).collect::<Vec<_>>());
     git(path, &["commit", "-q", "-m", "merged"]);
+}
+
+#[test]
+fn rm_clears_the_unmerged_index_entries_of_a_removed_and_edited_entry_in_both_directions() {
+    let c = conflicted();
+    let path = c.dir.path();
+    for id in [&c.removed_here, &c.removed_there] {
+        let out = ok(path, &["rm", id]);
+        assert_eq!(
+            out.lines().take(2).collect::<Vec<_>>(),
+            [
+                format!("removed {id}"),
+                format!("staged the deletion of backlog/{id}.toml")
+            ]
+        );
+    }
+    assert_eq!(
+        git(path, &["diff", "--name-only", "--diff-filter=U"]),
+        format!("backlog/{}.toml", c.content)
+    );
+    let checked = run(path, &["check"]);
+    assert_eq!(checked.status.code(), Some(1));
+    assert_eq!(
+        stdout(&checked),
+        format!(
+            "error: {}\n1 errors, 0 warnings\n",
+            content_message(&c.content)
+        )
+    );
+    let content_file = format!("backlog/{}.toml", c.content);
+    git(path, &["checkout", "--ours", "--", &content_file]);
+    git(path, &["add", &content_file]);
+    assert_eq!(ok(path, &["check"]), "0 errors, 0 warnings\n");
+    git(path, &["commit", "-q", "-m", "merged"]);
+    assert_eq!(git(path, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn rm_of_an_entry_without_a_conflict_stages_nothing() {
+    let dir = repo();
+    let path = dir.path();
+    let id = create(path, "alpha", "src/a.rs:3");
+    commit_all(path, "entry");
+    assert_eq!(ok(path, &["rm", &id]), format!("removed {id}\n"));
+    assert_eq!(
+        git(path, &["status", "--porcelain"]),
+        format!("D backlog/{id}.toml")
+    );
 }
 
 #[test]
@@ -380,7 +430,7 @@ fn conflict_markers_in_an_unmerged_looking_file_are_still_a_conflict() {
     assert_eq!(stdout(&listed), "");
     assert_eq!(
         stderr(&listed),
-        format!("skipped 1 entries with an unresolved merge conflict: {id}; run `backlog check`\n")
+        format!("skipped 1 entry with an unresolved merge conflict: {id}; run `backlog check`\n")
     );
     let shown = run(dir.path(), &["show", &id]);
     assert_eq!(shown.status.code(), Some(1));

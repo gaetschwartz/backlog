@@ -30,7 +30,7 @@ impl Conflict {
                 self.path, self.id
             ),
             ConflictKind::RemovedAndEdited => format!(
-                "{} was removed on one side and edited on the other; keep it with git add {}, or drop it with backlog rm {}",
+                "{} was removed on one side and edited on the other; keep it with git add {}, or drop it with backlog rm {} (it also stages the deletion)",
                 self.id, self.path, self.id
             ),
         }
@@ -84,8 +84,8 @@ pub fn report_skipped(ids: &[String]) {
     let mut named: Vec<&str> = ids.iter().map(String::as_str).collect();
     named.sort_unstable();
     eprintln!(
-        "skipped {} entries with an unresolved merge conflict: {}; run `backlog check`",
-        named.len(),
+        "skipped {} with an unresolved merge conflict: {}; run `backlog check`",
+        crate::plural::entries(named.len()),
         named.join(", ")
     );
 }
@@ -156,6 +156,19 @@ pub async fn unmerged(repo: &Repo) -> Result<Vec<Conflict>, Error> {
             },
         })
         .collect())
+}
+
+/// Stages the deletion of a removed entry file whose index entries are unmerged; returns its path when it did.
+pub async fn stage_deletion(repo: &Repo, id: &str) -> Result<Option<String>, Error> {
+    let path = repo.entry_rel(id);
+    let listed = repo.git.out(&["ls-files", "-u", "-z", "--", &path]).await?;
+    if listed.is_empty() {
+        return Ok(None);
+    }
+    repo.git
+        .out(&["rm", "--cached", "-q", "--ignore-unmatch", "--", &path])
+        .await?;
+    Ok(Some(path))
 }
 
 /// `unmerged`, plus the entries in `marked` (ids whose files carry conflict markers).

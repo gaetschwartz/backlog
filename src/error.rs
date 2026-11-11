@@ -34,10 +34,12 @@ pub enum Error {
     AmbiguousId { prefix: String, matches: String },
     #[oopsie("{prefix}: id prefixes need at least {min} characters")]
     IdPrefixTooShort { prefix: String, min: usize },
-    #[oopsie("no backlog found from {cwd} (looked for backlog/.config.toml upward)")]
+    #[oopsie(
+        "no backlog found from {cwd} (looked for backlog/.config.toml or .backlog.toml upward)"
+    )]
     NoBacklog { cwd: Utf8PathBuf },
     #[oopsie(
-        "no backlog found from {cwd} (looked for backlog/.config.toml upward; not inside a git repository)"
+        "no backlog found from {cwd} (looked for backlog/.config.toml or .backlog.toml upward; not inside a git repository)"
     )]
     NoBacklogOutsideGit { cwd: Utf8PathBuf },
     #[oopsie("skipped {count} file(s) that are not usable entries: {files}")]

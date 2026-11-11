@@ -125,7 +125,7 @@ fn a_v1_entry_reads_as_latest_and_reads_never_write() {
     let checked = ok(f.path(), &["check"]);
     assert_eq!(
         checked,
-        "warning: .config.toml: config on schema 1, run `backlog migrate`\nwarning: schema: 1 entries on schema 1, run `backlog migrate`\n0 errors, 2 warnings\n"
+        "warning: .config.toml: config on schema 1, run `backlog migrate`\nwarning: schema: 1 entry on schema 1, run `backlog migrate`\n0 errors, 2 warnings\n"
     );
     assert_eq!(f.bytes("aaaaaa"), before);
 }
@@ -180,7 +180,7 @@ fn a_mutation_upgrades_only_the_touched_file() {
     assert_eq!(listed.as_array().map(Vec::len), Some(3));
     assert_eq!(
         ok(f.path(), &["check"]),
-        "warning: schema: 1 entries on schema 1, run `backlog migrate`\n0 errors, 1 warnings\n"
+        "warning: schema: 1 entry on schema 1, run `backlog migrate`\n0 errors, 1 warnings\n"
     );
 }
 

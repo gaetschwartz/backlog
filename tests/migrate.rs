@@ -377,7 +377,7 @@ fn reopen_works_on_an_entry_whose_tag_left_the_vocabulary() {
     assert_eq!(
         ok(f.path(), &["check"]),
         format!(
-            "warning: {id}.toml: tag \"ui\" is no longer in the configured tags\n0 errors, 1 warnings\n"
+            "warning: .config.toml: tag \"ui\" is no longer in the configured tags (1 entry: {id}); restore it in .config.toml or run backlog tags rename ui <new>\n0 errors, 1 warnings\n"
         )
     );
 }
@@ -674,4 +674,35 @@ fn check_is_silent_for_features_recorded_off_and_never_writes() {
     let before = stamps(f.path(), &rels);
     assert_eq!(ok(f.path(), &["check"]), "0 errors, 0 warnings\n");
     assert_eq!(stamps(f.path(), &rels), before);
+}
+
+#[test]
+fn migrate_without_a_backlog_names_what_it_looked_for() {
+    let dir = TempDir::new().expect("tempdir");
+    git(dir.path(), &["init", "-q", "-b", "main"]);
+    let out = run(dir.path(), &["migrate"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stdout(&out), "");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!(
+            "error: no backlog found from {} (looked for backlog/.config.toml or .backlog.toml upward)\n  help: run backlog init in the repository root\n",
+            dir.path().display()
+        )
+    );
+}
+
+#[test]
+fn migrate_outside_a_repository_without_a_backlog_says_so() {
+    let dir = TempDir::new().expect("tempdir");
+    let out = run(dir.path(), &["migrate"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stdout(&out), "");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!(
+            "error: no backlog found from {} (looked for backlog/.config.toml or .backlog.toml upward; not inside a git repository)\n  help: run backlog init in the repository root\n",
+            dir.path().display()
+        )
+    );
 }

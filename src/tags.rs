@@ -92,10 +92,17 @@ pub fn of_json(scope: &Scope, locations: &[Location]) -> Value {
 const KEY_TAGS: &str = "tags";
 const KEY_AREAS: &str = "areas";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VocabularyChange {
+    Renamed,
+    Added,
+    Unchanged,
+}
+
 pub struct Renamed {
     pub old: String,
     pub new: String,
-    pub vocabulary: bool,
+    pub vocabulary: VocabularyChange,
     pub outcomes: Vec<Outcome>,
 }
 
@@ -180,6 +187,75 @@ pub fn rename_in_config(text: &str, old: &str, new: &str) -> Result<Option<Strin
     Ok(found.then(|| doc.to_string()))
 }
 
+fn push_tag(array: &mut Array, new: &str) {
+    let trailing = array.trailing().as_str().unwrap_or_default().to_owned();
+    if !trailing.contains('\n') {
+        array.push(new);
+        return;
+    }
+    let indent = array
+        .iter()
+        .last()
+        .and_then(|item| item.decor().prefix())
+        .and_then(|prefix| prefix.as_str())
+        .and_then(|prefix| prefix.rsplit_once('\n'))
+        .map_or("", |(_, indent)| indent)
+        .to_owned();
+    let mut value = TomlValue::from(new);
+    value.decor_mut().set_prefix(format!("{trailing}{indent}"));
+    value.decor_mut().set_suffix("");
+    array.push_formatted(value);
+    array.set_trailing("\n");
+}
+
+fn add_to_item(item: &mut Item, new: &str) -> bool {
+    match item {
+        Item::Table(table) => {
+            table.insert(new, Item::Table(Table::new()));
+            true
+        }
+        Item::Value(TomlValue::Array(array)) => {
+            push_tag(array, new);
+            true
+        }
+        Item::Value(TomlValue::InlineTable(table)) => {
+            let closing = table.iter_mut().last().map(|(_, value)| {
+                let decor = value.decor_mut();
+                let suffix = decor.suffix().cloned();
+                decor.set_suffix("");
+                suffix
+            });
+            let mut value = TomlValue::from("");
+            if let Some(Some(suffix)) = closing {
+                value.decor_mut().set_suffix(suffix);
+            }
+            table.insert(new, value);
+            true
+        }
+        Item::Value(
+            TomlValue::String(_)
+            | TomlValue::Integer(_)
+            | TomlValue::Float(_)
+            | TomlValue::Boolean(_)
+            | TomlValue::Datetime(_),
+        )
+        | Item::ArrayOfTables(_)
+        | Item::None => false,
+    }
+}
+
+/// The config text with the tag appended to the vocabulary in its own form; `None` when the config has no vocabulary.
+pub fn add_to_config(text: &str, new: &str) -> Result<Option<String>, Error> {
+    let mut doc: DocumentMut = text
+        .parse()
+        .map_err(|source| Error::ConfigRewrite { source })?;
+    let added = [KEY_TAGS, KEY_AREAS]
+        .into_iter()
+        .find_map(|key| doc.get_mut(key).map(|item| add_to_item(item, new)))
+        .unwrap_or(false);
+    Ok(added.then(|| doc.to_string()))
+}
+
 fn refusal(message: impl Into<String>) -> Error {
     Error::usage(message)
 }
@@ -210,13 +286,17 @@ pub async fn rename_tag(repo: &Repo, old: &str, new: &str) -> Result<Renamed, Er
         .filter(|entry| entry.tags.contains(&old))
         .map(|entry| entry.id.to_string())
         .collect();
-    let in_vocabulary = listed(&old);
-    if !in_vocabulary && carrying.is_empty() {
+    let vocabulary = match (config.tags.is_some(), listed(&old)) {
+        (false, _) => VocabularyChange::Unchanged,
+        (true, true) => VocabularyChange::Renamed,
+        (true, false) => VocabularyChange::Added,
+    };
+    if vocabulary != VocabularyChange::Renamed && carrying.is_empty() {
         return Err(refusal(format!(
             "unknown tag {old}: it is not in the vocabulary and no entry carries it"
         )));
     }
-    if in_vocabulary {
+    if vocabulary != VocabularyChange::Unchanged {
         let path = repo.dir.join(CONFIG_FILE);
         let text = tokio::fs::read_to_string(&path)
             .await
@@ -224,8 +304,15 @@ pub async fn rename_tag(repo: &Repo, old: &str, new: &str) -> Result<Renamed, Er
                 path: path.clone(),
                 source,
             })?;
-        let rewritten = rename_in_config(&text, &old, &new)?
-            .ok_or_else(|| refusal(format!("cannot find {old} in {path} to rename it there")))?;
+        let rewritten = match vocabulary {
+            VocabularyChange::Renamed => rename_in_config(&text, &old, &new)?.ok_or_else(|| {
+                refusal(format!("cannot find {old} in {path} to rename it there"))
+            })?,
+            VocabularyChange::Added | VocabularyChange::Unchanged => add_to_config(&text, &new)?
+                .ok_or_else(|| {
+                    refusal(format!("cannot find the vocabulary in {path} to add {new}"))
+                })?,
+        };
         Config::parse(&rewritten, path.as_str())?;
         write_atomic(&path, &rewritten).await?;
     }
@@ -233,7 +320,7 @@ pub async fn rename_tag(repo: &Repo, old: &str, new: &str) -> Result<Renamed, Er
     Ok(Renamed {
         old,
         new,
-        vocabulary: in_vocabulary,
+        vocabulary,
         outcomes,
     })
 }

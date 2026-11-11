@@ -87,26 +87,26 @@ fn looks_like_backlog_dir(candidate: &Utf8Path) -> bool {
     false
 }
 
-fn locate(cwd: &Utf8Path) -> Result<Utf8PathBuf, Error> {
+fn locate(cwd: &Utf8Path) -> Result<Option<Utf8PathBuf>, Error> {
     let found = locate_with(cwd, configured_dir_from_env().as_deref()).map_err(|source| {
         Error::wrap(
             format!("cannot use the pointer file {}", source.path()),
             source,
         )
     })?;
-    if let Some(found) = found {
+    if found.is_some() {
         return Ok(found);
     }
     for ancestor in cwd.ancestors() {
         let candidate = ancestor.join(DEFAULT_DIR_NAME);
         if looks_like_backlog_dir(&candidate) {
-            return Ok(candidate);
+            return Ok(Some(candidate));
         }
         if is_repository_root(ancestor) {
             break;
         }
     }
-    Ok(cwd.join(DEFAULT_DIR_NAME))
+    Ok(None)
 }
 
 fn current_dir() -> Result<Utf8PathBuf, Error> {
@@ -285,8 +285,8 @@ async fn migrate_dir(
         println!("dry run: nothing was written");
     } else if wrote {
         println!(
-            "upgraded {} entries{}",
-            report.entries.upgraded.len(),
+            "upgraded {}{}",
+            crate::plural::entries(report.entries.upgraded.len()),
             if config.is_some() {
                 " and the config"
             } else {
@@ -313,7 +313,10 @@ async fn migrate_dir(
 }
 
 pub async fn run(args: &MigrateArgs) -> Result<ExitCode, Error> {
-    let dir = locate(&current_dir()?)?;
+    let cwd = current_dir()?;
+    let Some(dir) = locate(&cwd)? else {
+        return Err(crate::cli::no_backlog(cwd).await);
+    };
     #[cfg(feature = "legacy-migrate")]
     let legacy_ran = if nuon::present(&dir) {
         nuon::run(&dir, args.dry_run, args.remove_vendored).await?;
@@ -326,7 +329,10 @@ pub async fn run(args: &MigrateArgs) -> Result<ExitCode, Error> {
     let outcome = migrate_dir(&dir, args, legacy_ran).await?;
     if !args.raw {
         if outcome.skipped > 0 {
-            println!("finished with {} skipped entries", outcome.skipped);
+            println!(
+                "finished with {} skipped",
+                crate::plural::entries(outcome.skipped)
+            );
         } else if !args.dry_run && (outcome.wrote || legacy_ran) {
             println!("done; review with `git status` and commit the changes");
         }

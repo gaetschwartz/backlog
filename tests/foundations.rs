@@ -150,7 +150,7 @@ fn no_backlog_inside_a_repository_names_the_directory_and_the_fix() {
         assert_eq!(
             stderr(&out),
             format!(
-                "error: no backlog found from {} (looked for backlog/.config.toml upward)\n  help: run backlog init in the repository root\n",
+                "error: no backlog found from {} (looked for backlog/.config.toml or .backlog.toml upward)\n  help: run backlog init in the repository root\n",
                 dir.path().display()
             ),
             "{args:?}"
@@ -166,7 +166,7 @@ fn no_backlog_outside_a_repository_says_so() {
     assert_eq!(
         stderr(&out),
         format!(
-            "error: no backlog found from {} (looked for backlog/.config.toml upward; not inside a git repository)\n  help: run backlog init in the repository root\n",
+            "error: no backlog found from {} (looked for backlog/.config.toml or .backlog.toml upward; not inside a git repository)\n  help: run backlog init in the repository root\n",
             dir.path().display()
         )
     );
@@ -532,7 +532,7 @@ fn a_tag_that_left_the_vocabulary_is_a_warning_and_changes_still_work() {
     assert_eq!(
         ok(dir.path(), &["check"]),
         format!(
-            "warning: {id}.toml: tag \"ui\" is no longer in the configured tags\n0 errors, 1 warnings\n"
+            "warning: .config.toml: tag \"ui\" is no longer in the configured tags (1 entry: {id}); restore it in .config.toml or run backlog tags rename ui <new>\n0 errors, 1 warnings\n"
         )
     );
     assert_eq!(
@@ -799,5 +799,43 @@ fn filters_and_tags_of_accept_current_directory_relative_paths() {
     assert_eq!(
         ok(&sub, &["tags", "--of", "m.rs"]),
         "src/sub/m.rs  -\ninferred: -\n"
+    );
+}
+
+#[test]
+fn a_retired_tag_is_one_warning_naming_every_entry_that_carries_it() {
+    let dir = repo_with("schema = 2\ntags_required = 1\ntags = [\"ingest\", \"ui\", \"web\"]\n");
+    let tagged = |tags: &str, note: &str| {
+        ok(
+            dir.path(),
+            &[
+                "create",
+                "--tags",
+                tags,
+                "--priority",
+                "2",
+                note,
+                "src/a.rs",
+            ],
+        )
+        .trim()
+        .to_owned()
+    };
+    let first = tagged("ui", "first");
+    let second = tagged("ui,ingest", "second");
+    let third = tagged("web", "third");
+    std::fs::write(
+        dir.path().join("backlog/.config.toml"),
+        "schema = 2\ntags_required = 1\ntags = [\"ingest\"]\n",
+    )
+    .expect("write");
+    let mut ui = [first, second];
+    ui.sort();
+    assert_eq!(
+        ok(dir.path(), &["check"]),
+        format!(
+            "warning: .config.toml: tag \"ui\" is no longer in the configured tags (2 entries: {}, {}); restore it in .config.toml or run backlog tags rename ui <new>\nwarning: .config.toml: tag \"web\" is no longer in the configured tags (1 entry: {third}); restore it in .config.toml or run backlog tags rename web <new>\n0 errors, 2 warnings\n",
+            ui[0], ui[1]
+        )
     );
 }

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use camino::Utf8Path;
@@ -78,12 +78,6 @@ pub async fn entry_findings(
             format!("id: {:?} does not match the file name", entry.id.as_str()),
         ));
     }
-    for tag in unlisted_tags(context.config.tags.as_ref(), &entry.tags) {
-        findings.push((
-            Level::Warning,
-            format!("tag {tag:?} is no longer in the configured tags"),
-        ));
-    }
     if !problems.is_empty() {
         return Ok(findings);
     }
@@ -103,6 +97,30 @@ pub async fn entry_findings(
         }
     }
     Ok(findings)
+}
+
+fn retired_tag_findings(config: &Config, entries: &[Entry]) -> Vec<Finding> {
+    let mut carrying: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for entry in entries {
+        for tag in unlisted_tags(config.tags.as_ref(), &entry.tags) {
+            carrying.entry(tag).or_default().push(entry.id.as_str());
+        }
+    }
+    carrying
+        .into_iter()
+        .map(|(tag, mut ids)| {
+            ids.sort_unstable();
+            Finding::new(
+                Level::Warning,
+                CONFIG_FILE,
+                format!(
+                    "tag {tag:?} is no longer in the configured tags ({}: {}); restore it in {CONFIG_FILE} or run backlog tags rename {tag} <new>",
+                    crate::plural::entries(ids.len()),
+                    ids.join(", ")
+                ),
+            )
+        })
+        .collect()
 }
 
 fn count_entries(ids: &[&str], singular: &str, plural: &str) -> String {
@@ -411,7 +429,10 @@ fn outdated_findings(sources: &Sources) -> Vec<Finding> {
             findings.push(Finding::new(
                 Level::Warning,
                 "schema",
-                format!("{count} entries on schema {old}, run `backlog migrate`"),
+                format!(
+                    "{} on schema {old}, run `backlog migrate`",
+                    crate::plural::entries(count)
+                ),
             ));
         }
     }
@@ -535,6 +556,7 @@ async fn gather(repo: &Repo, sources: Sources, staged: bool) -> Result<Vec<Findi
         .iter()
         .filter_map(|f| f.outcome.as_ref().ok().cloned())
         .collect();
+    findings.extend(retired_tag_findings(&sources.config, &loaded));
     findings.extend(pin_findings(repo, &loaded, &refs).await?);
 
     let mut seen = HashSet::with_capacity(ids.len());

@@ -28,6 +28,7 @@ use crate::schema::Entry;
 use crate::scope::{PathMatcher, Scope};
 use crate::show::{DEFAULT_CONTEXT, expand_entry};
 use crate::store::{entry_ids_on_disk, find_entry, read_all, read_entries};
+use crate::tags::VocabularyChange;
 
 #[derive(Parser)]
 #[command(
@@ -306,7 +307,7 @@ fn current_dir() -> Result<Utf8PathBuf, Error> {
     })
 }
 
-async fn no_backlog(cwd: Utf8PathBuf) -> Error {
+pub(crate) async fn no_backlog(cwd: Utf8PathBuf) -> Error {
     match crate::git::repo_root(&cwd).await {
         Ok(_) => Error::NoBacklog { cwd },
         Err(Error::NotARepository { .. }) => Error::NoBacklogOutsideGit { cwd },
@@ -608,6 +609,9 @@ async fn run_rm(dir: &Utf8Path, args: &RmArgs) -> Result<ExitCode, Error> {
         } else {
             println!("removed {}", removed.id);
         }
+        if let Some(path) = &removed.staged {
+            println!("staged the deletion of {path}");
+        }
         if !removed.dependents.is_empty() {
             eprintln!(
                 "warning: {} still lists {} in blocked_by; `backlog check` will report the dangling blocker until they are edited",
@@ -673,11 +677,13 @@ async fn run_reopen(dir: &Utf8Path, args: &IdsArgs) -> Result<ExitCode, Error> {
 async fn run_tag_rename(dir: &Utf8Path, args: &RenameTagArgs) -> Result<ExitCode, Error> {
     let repo = open_repo(dir).await?;
     let renamed = crate::tags::rename_tag(&repo, &args.old, &args.new).await?;
-    if renamed.vocabulary {
-        println!(
+    match renamed.vocabulary {
+        VocabularyChange::Renamed => println!(
             "renamed {} to {} in the vocabulary",
             renamed.old, renamed.new
-        );
+        ),
+        VocabularyChange::Added => println!("added {} to the vocabulary", renamed.new),
+        VocabularyChange::Unchanged => {}
     }
     let mut failed = false;
     for outcome in &renamed.outcomes {

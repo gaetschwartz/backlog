@@ -669,7 +669,7 @@ fn tags_rename_with_free_tags_only_touches_entries() {
 }
 
 #[test]
-fn tags_rename_of_a_retired_tag_rewrites_entries_only() {
+fn tags_rename_of_a_retired_tag_adds_the_new_one_to_the_closed_vocabulary() {
     let dir = repo();
     let id = tagged(dir.path(), "n", "ui");
     std::fs::write(
@@ -683,9 +683,82 @@ fn tags_rename_of_a_retired_tag_rewrites_entries_only() {
         stderr(&out),
         "error: ingest already exists in the vocabulary\n"
     );
-    let out = run(dir.path(), &["tags", "rename", "ui", "web"]);
-    assert_eq!(stdout(&out), format!("retagged {id}\n"));
     assert_eq!(config_text(dir.path()), "schema = 2\ntags = [\"ingest\"]\n");
+    let out = run(dir.path(), &["tags", "rename", "ui", "web"]);
+    assert_eq!(
+        stdout(&out),
+        format!("added web to the vocabulary\nretagged {id}\n")
+    );
+    assert_eq!(stderr(&out), "");
+    assert_eq!(
+        config_text(dir.path()),
+        "schema = 2\ntags = [\"ingest\", \"web\"]\n"
+    );
+    assert_eq!(tags_of(dir.path(), &id), strings(&["web"]));
+    assert_eq!(ok(dir.path(), &["check"]), "0 errors, 0 warnings\n");
+}
+
+fn retire_ui(dir: &Path, config: &str) {
+    std::fs::write(dir.join("backlog/.config.toml"), config).expect("write");
+}
+
+#[test]
+fn adding_to_a_multiline_vocabulary_keeps_its_comments_and_layout() {
+    let dir = repo_with(COMMENTED);
+    let id = tagged(dir.path(), "n", "ui");
+    retire_ui(
+        dir.path(),
+        "# top comment\nschema = 2\ntags_required = 1\n# the vocabulary\ntags = [\n  \"ingest\", # first\n]\n",
+    );
+    let out = run(dir.path(), &["tags", "rename", "ui", "frontend"]);
+    assert_eq!(
+        stdout(&out),
+        format!("added frontend to the vocabulary\nretagged {id}\n")
+    );
+    assert_eq!(
+        config_text(dir.path()),
+        "# top comment\nschema = 2\ntags_required = 1\n# the vocabulary\ntags = [\n  \"ingest\", # first\n  \"frontend\",\n]\n"
+    );
+    assert_eq!(ok(dir.path(), &["check"]), "0 errors, 0 warnings\n");
+}
+
+#[test]
+fn adding_to_a_table_vocabulary_appends_an_empty_table() {
+    let dir = repo_with(
+        "schema = 2\n\n# about ingest\n[tags.ingest]\ndescription = \"Ingest\"\nglobs = [\"src/**\"]\n\n[tags.ui]\ndescription = \"UI\"\n",
+    );
+    let id = tagged(dir.path(), "n", "ui");
+    retire_ui(
+        dir.path(),
+        "schema = 2\n\n# about ingest\n[tags.ingest]\ndescription = \"Ingest\"\nglobs = [\"src/**\"]\n",
+    );
+    let out = run(dir.path(), &["tags", "rename", "ui", "web"]);
+    assert_eq!(
+        stdout(&out),
+        format!("added web to the vocabulary\nretagged {id}\n")
+    );
+    assert_eq!(
+        config_text(dir.path()),
+        "schema = 2\n\n# about ingest\n[tags.ingest]\ndescription = \"Ingest\"\nglobs = [\"src/**\"]\n\n[tags.web]\n"
+    );
+    assert_eq!(ok(dir.path(), &["check"]), "0 errors, 0 warnings\n");
+}
+
+#[test]
+fn adding_to_an_inline_vocabulary_appends_an_empty_description() {
+    let dir = repo_with("schema = 2\ntags = { ingest = \"Ingest\", ui = \"UI\" }\n");
+    let id = tagged(dir.path(), "n", "ui");
+    retire_ui(dir.path(), "schema = 2\ntags = { ingest = \"Ingest\" }\n");
+    let out = run(dir.path(), &["tags", "rename", "ui", "web"]);
+    assert_eq!(
+        stdout(&out),
+        format!("added web to the vocabulary\nretagged {id}\n")
+    );
+    assert_eq!(
+        config_text(dir.path()),
+        "schema = 2\ntags = { ingest = \"Ingest\", web = \"\" }\n"
+    );
+    assert_eq!(ok(dir.path(), &["check"]), "0 errors, 0 warnings\n");
 }
 
 #[test]

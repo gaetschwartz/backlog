@@ -427,10 +427,7 @@ fn a_skipped_entry_ends_the_run_with_one_hint_and_no_done_line() {
     let out = run(f.path(), &["migrate"]);
     assert_eq!(out.status.code(), Some(1));
     let shown = stdout(&out);
-    assert_eq!(
-        shown.lines().last(),
-        Some("finished with 1 skipped entries")
-    );
+    assert_eq!(shown.lines().last(), Some("finished with 1 entry skipped"));
     assert_eq!(
         shown
             .lines()
@@ -599,8 +596,7 @@ fn migrate_outside_the_repository_root_does_not_adopt_a_backlog_above_it() {
         stderr(&out).lines().next(),
         Some(
             format!(
-                "error: {} is not inside a git repository",
-                inner.join("backlog")
+                "error: no backlog found from {inner} (looked for backlog/.config.toml or .backlog.toml upward)"
             )
             .as_str()
         )

@@ -421,7 +421,11 @@ pub fn seal_failures(entries: &[Entry]) -> usize {
 
 pub fn report_seal_failures(count: usize) {
     if count > 0 {
-        eprintln!("{count} entries fail their seal; run backlog check");
+        eprintln!(
+            "{} {} seal; run backlog check",
+            crate::plural::entries(count),
+            crate::plural::fail(count)
+        );
     }
 }
 
