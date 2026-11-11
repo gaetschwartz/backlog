@@ -1019,6 +1019,7 @@ async fn refuse_conflicts(command: &BacklogCommand, dir: &Utf8Path) -> Result<()
         BacklogCommand::Resolve(args) => (args.ids.as_slice(), Refusal::Any),
         BacklogCommand::Reopen(args) => (args.ids.as_slice(), Refusal::Any),
         BacklogCommand::Rm(args) => (args.ids.as_slice(), Refusal::ContentOnly),
+        BacklogCommand::Repin(args) => (args.ids.as_slice(), Refusal::Any),
         BacklogCommand::List(_)
         | BacklogCommand::Search(_)
         | BacklogCommand::Locate(_)
