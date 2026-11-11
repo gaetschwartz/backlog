@@ -44,8 +44,11 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
   config edit cannot retroactively fail sealed entries. Tags without globs are never policed. The same holds for the
   vocabulary itself: it is enforced only on tags being added (`create --tags`, the new names in `edit --tags`), so
   narrowing it later cannot make `resolve`, `reopen` or an `edit` of other fields fail on an old entry; `check` warns
-  (`tag "x" is no longer in the configured tags`), and `tags rename OLD NEW` moves the vocabulary and every entry that
-  carries the tag together (`toml_edit` keeps the comments; each entry is re-sealed under its lock).
+  (one warning per tag, on `.config.toml`, naming the entries: `tag "x" is no longer in the configured tags (N entries:
+  ids); restore it in .config.toml or run backlog tags rename x <new>`), and `tags rename OLD NEW` moves the vocabulary and
+  every entry that carries the tag together (`toml_edit` keeps the comments; each entry is re-sealed under its lock).
+  When a closed vocabulary exists but no longer lists OLD, NEW is appended to it in the vocabulary's own form (list,
+  table or inline table), so the entries and the config agree again.
 - **Resolve instead of remove**: finished work is `resolve`d (`status`, `resolved`, `resolved_at_commit` = `HEAD`, optional
   `resolution` note, all sealed) so the history and the pin refs stay; `rm` is for mistakes. `list`/`search` default to
   open entries (`--resolved`, `--all`). The model is `Option<Resolution>`, so an open entry cannot carry stray fields.
@@ -69,7 +72,7 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
   applied to a `toml_edit` document so comments and `[install]` survive; a future schema adds one step. `min_version` is
   raised only when something is upgraded or a stamped file is written. Reads and `check` never run it; pin refs are keyed on id and commit and are not
   touched. It is idempotent, and `--dry-run` takes no locks and writes nothing.
-  `migrate` ends with `finished with N skipped entries` (exit 1) and one hint when entries were skipped.
+  `migrate` ends with `finished with N entries skipped` (exit 1) and one hint when entries were skipped.
   `migrate` also refreshes the files `init` manages (skill, rule, git hook, and backlog's own entries in
   `.claude/settings.json`), for the features recorded `true` in `[install]`, from the same planners `init` uses
   (`src/init/refresh.rs` wraps `skill::plan_file`, `git_hook::plan` and `claude::plan`; there is no second copy of the
@@ -98,10 +101,16 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
   merge-base) when every cited file has the same blob there and at `HEAD`; otherwise pin `HEAD` and print
   `note: pinned to <sha>, which is not on any remote branch; run backlog repin after it is merged`. `repin` is the
   repair: for open entries whose pin is missing from the clone or on no remote branch (`pin_standing`: missing commit,
-  off-remote, settled) it runs `locate`, requires every location to come back `unchanged` (moved lines update the stored
-  locations), re-runs `choose_pin` on the translated locations, validates them at the new pin, and writes the entry and
-  the new ref under the entry lock. What it cannot do alone (pinned commit not in the clone, lines edited or deleted) is
-  reported with the exact `backlog edit <id> <locations>` command and exit status 1. `added` never changes.
+  off-remote, settled) it first asks `choose_pin` for the entry's own locations and defers the entry when the answer is
+  still off-remote (`not repinned yet: HEAD is not on a remote branch; push or merge first`; when every target is deferred
+  the command prints `nothing to repin yet: ...` and exits 0), so it never pins an unpushed `HEAD`. Otherwise it runs
+  `locate`, requires every location to come back `unchanged` (moved lines update the stored locations), re-runs
+  `choose_pin` on the translated locations (deferring again if that is off-remote), validates them at the new pin, and
+  writes the entry and the new ref under the entry lock. What it cannot do alone (pinned commit not in the clone, lines
+  edited or deleted) is reported with the exact `backlog edit <id> <locations>` command and exit status 1. `added` never
+  changes. `check` shares the logic: it warns about an off-remote pin only when `choose_pin` for that entry would now
+  return a remote commit, excludes entries whose pinned commit is absent from the "no local pin ref" warning (nothing can
+  recreate those), and gives resolved entries no pin warning beyond a missing ref when the commit exists.
 - **gc-refs sources**: a pin ref survives when its id has an entry file anywhere gc can see: the working tree, the index
   and `HEAD` of the current checkout, every local branch, every remote-tracking branch, the HEAD, index and working tree
   of other worktrees, and every stash (the stash commit with its index and untracked parents). The decision is per id,
@@ -115,9 +124,9 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
   environment variable; `init --dir` writes it at the top level, it is tracked like any file, `min_version` is raised,
   and a second backlog or a contradiction with an existing pointer is refused. The hooks wrap it in
   `discover_backlog_dir`, which turns a broken pointer into "no backlog" because a hook must fail open. Commands that
-  need a backlog (everything but `init`, `self`, `hook`) fail with `no backlog found from <cwd>`; `migrate` is the
-  exception: it also accepts a directory with a legacy `.config.nuon`, and otherwise falls back to `./backlog` and
-  fails with an error about that path.
+  need a backlog (everything but `init`, `self`, `hook`) fail with `no backlog found from <cwd> (looked for
+  backlog/.config.toml or .backlog.toml upward)`, plus `; not inside a git repository` outside one. `migrate` fails the
+  same way; its own lookup additionally accepts a `backlog/` directory that holds a legacy `.config.nuon`.
 - **Id resolution** (`src/ids.rs`): an exact match, then a case-insensitive one, then a unique prefix of at least three
   characters; ambiguous and too-short inputs are errors. Output always uses the canonical id. `--blocked-by` goes
   through the same function (an input matching nothing is kept verbatim so validation names it), and the merge-conflict
@@ -141,7 +150,8 @@ the Nushell tool `backlog-nu` (same commands, new on-disk format, one explicit d
 - **Merge conflicts** (`src/conflict.rs`): an entry file is conflicted when `git ls-files -u` has unmerged stages for it
   or the file carries conflict markers. `check` reports an error with a recipe; `show`, `edit`, `resolve`, `reopen` and
   `repin` refuse with the same recipe (`rm` refuses only a content conflict, because for an entry removed on one side
-  and edited on the other, `rm` is one of the two ways out); `list` and `search` skip such entries and name them.
+  and edited on the other, `rm` is one of the two ways out, and it also runs `git rm --cached` on the path so the
+  deletion is staged and the conflict clears); `list` and `search` skip such entries and name them.
 - **Resolved-in commit** (`show`): `resolved_at_commit` is sealed and stays what it was, `HEAD` when `resolve` ran. The
   `resolved: <time> in <sha>` line (`resolved_in_commit` in `-r`) is derived: the oldest commit in the entry file's
   history from which the current resolution timestamp is continuously present, or `(not committed yet)`.
@@ -226,9 +236,11 @@ PreToolUse matcher is `*` and `pre_is_inert` skips calls that carry neither a co
 - **Discovery.** The backlog is found with the CLI's discovery, from the payload `cwd` first (it follows the agent's
   `cd`), then `CLAUDE_PROJECT_DIR`, so a session started in a subdirectory or a parent of the repository is guarded. A
   broken pointer or no backlog means nothing is guarded.
-- **Path tools.** `Edit`, `Write`, `MultiEdit`, `NotebookEdit` and MCP tools whose name has a write verb, or no read verb
-  at all, are checked on `file_path`, `path`, `relative_path`, `notebook_path`, `paths`, `source` and `destination`,
-  resolved against the payload `cwd` and symlinks; a match on `<backlog dir>/<id>.toml` denies. `replace_in_files` is
+- **Path tools.** `Edit`, `Write`, `MultiEdit`, `NotebookEdit` and MCP tools are checked on `file_path`, `path`, `relative_path`, `notebook_path`, `paths`, `source` and `destination`,
+  resolved against the payload `cwd` and symlinks; a match on `<backlog dir>/<id>.toml` denies. An MCP tool is guarded
+  when its name contains a write verb (`WriteVerb`, plus `set` as a whole word) or when no word of it starts with a
+  read-like verb (`ReadVerb`: read, get, list, find, view, show, display, preview, open, upload, attach, inspect,
+  screenshot, ...); a read-named tool without a write verb is passive even with an entry path. `replace_in_files` is
   denied when its scope (`relative_path` and `paths_include_glob`) covers the entries. A `mode` that starts with a read verb makes
   the call a read.
 - **Shell tools.** `Bash` and `PowerShell` (and MCP tools named for a shell) go to a classifier per dialect: POSIX
@@ -236,18 +248,31 @@ PreToolUse matcher is `*` and `pre_is_inert` skips calls that carry neither a co
   variables it can, and checking each command's targets against an allowlist of read-only commands and a list of
   mutating ones. Interpreter one-liners (`node -e`, `python -c`) that name an entry file are scanned for write-like words,
   `powershell -c` is classified as a nested command, and `-EncodedCommand` is denied whenever a backlog is present, since it
-  cannot be inspected. Verdicts are `Allow`, `Deny` (names the verb), or `Ask`.
+  cannot be inspected. Verdicts are `Allow`, `Deny` (names what was seen) or `Ask`.
+  - PowerShell: `if`/`foreach` conditions and blocks are parsed. Each cmdlet use is recorded as a `CmdletUse` (command,
+    `Effect`, target), so a deny reads `Set-Content writes backlog/abc123.toml`. `Copy-Item`/`cp`/`copy` read their
+    source and write only their destination. Path-producing stages (`Get-ChildItem`, `Get-Item`, `Resolve-Path`,
+    `Select-String`, `Get-FileHash`) piped into a mutator are denied (the entries are what gets changed);
+    content-producing stages (`Get-Content`, `cat`, `type`) piped into a writer are allowed when the writer has an
+    explicit non-entry target and denied when it has none. Well-known variables (`$env:TEMP`, `$HOME`, ...) resolve.
+  - POSIX: `cmd //c|/c|//k|/k ...` is handed to the PowerShell classifier; `patch` is denied when aimed at an entry or run
+    inside the backlog directory; `git checkout <rev> -- <entry>` and `git restore --source=<rev>` / `-s <rev> <entry>`
+    are denied for any `<rev>` other than `HEAD`, because they overwrite the file from history; `git checkout
+    --ours|--theirs`, `git checkout HEAD -- <entry>`, `git restore <path>`, `git restore --staged`, `git add`,
+    `git stash` and `git merge` stay allowed (conflict recipes and undoing a hand edit need them).
 - **Re-seal asks.** `backlog edit <id> --adopt` and `backlog migrate` are `Ask`: Claude Code prompts the user instead of
-  running them. Nothing else about `backlog ...` is treated as a mutation.
+  running them; `backlog migrate --dry-run` writes nothing and gets no decision. Nothing else about `backlog ...` is
+  treated as a mutation.
 - **Not guarded, deliberately.** `.config.toml` (tools may edit the config; a stale config is a `check` finding, not a
-  corruption). **Known gaps**, all caught afterwards by `check` or the pre-commit hook: PowerShell scripts that live in a
-  file, paths built dynamically at run time, paths fed through a pipeline, and a bare-directory write by an external
-  program such as `robocopy`. `git commit --no-verify` is not blocked.
+  corruption). **Known gaps**, all caught afterwards by `check` or the pre-commit hook: script files, `git apply`,
+  `git checkout <rev> <entry>` without `--`, `patch -p1 < x.diff` run from outside the backlog directory, `&` and `&&`
+  inside `cmd /c`, pipeline-fed paths in general, paths built dynamically at run time, and a bare-directory write by an
+  external program such as `robocopy`. `git commit --no-verify` is not blocked.
 - **Post hook state.** A fingerprint of the backlog directory decides whether `check` runs; the session state file
   records the fingerprint and the structured findings (not a hash of the report), and the hook speaks only when the
   set of errors differs from the one it last reported. It lives in `<git common dir>/backlog/hook-state/<session>.json`
-  (shared by worktrees, never inside the work tree), falling back to the system temporary directory when git does not
-  know the directory; the temporary directory's `backlog-hooks` is the fallback, and the old default location. Files older than a week are pruned.
+  (shared by worktrees, never inside the work tree), falling back to `<temp dir>/backlog-hooks` (the old default) when git
+  does not know the directory. Files older than a week are pruned.
 
 ## Release and install
 

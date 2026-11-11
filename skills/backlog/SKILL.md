@@ -76,8 +76,9 @@ backlog gc-refs [--dry]
 - **Pins.** Entries pin a commit. When the repository has remote branches and `HEAD` is on none of them, `create` and
   `edit` pin the merge-base if the cited files are identical there, else `HEAD` with `note: pinned to <sha>, which is not
   on any remote branch; run backlog repin after it is merged`. Run `backlog repin` (or `repin <id>`; `--dry` previews)
-  once the work is merged, or when `check` or `show` says to. It follows moved lines; an entry it reports as needing a manual
-  edit is fixed with the `backlog edit <id> <locations>` command it prints, after you check the lines at `HEAD`.
+  once the work is merged, or when `check` or `show` says to. While `HEAD` is on no remote branch it only prints
+  `nothing to repin yet: ... push or merge first` and changes nothing. It follows moved lines; an entry it reports as
+  needing a manual edit is fixed with the `backlog edit <id> <locations>` command it prints, after you check the lines at `HEAD`.
 - `list` and `search` sort with `-s` (`priority`, `added`, `id`; a `-` prefix reverses; default `priority,added`).
   `-r` prints JSON for filtering: `backlog list -r | jq '.[] | select(.priority == 1)'`.
 - `list` and `search` show open entries only. `--resolved` shows only resolved ones, `--all` both. `--ready` lists open
@@ -133,13 +134,14 @@ it never blocks a command, and the command line keeps working.
 |---|---|
 | `seal: does not match`, ` [SEAL MISMATCH]` in `list`, a `WARNING` line in `show` | The entry file was changed outside the tool; what it shows is unverified. `git restore <file>`, then redo the change with `backlog create` or `edit`. Never adopt unless the user asks. |
 | a merge conflict in an entry (`unresolved merge conflict`; `show`, `edit`, `resolve` and `repin` refuse it; `list` skips it) | Take one side with `git checkout --ours <file>` or `--theirs <file>`, `git add <file>`, then re-apply the other side's change with `backlog edit <id>`. |
-| `<id> was removed on one side and edited on the other` | Keep it with `git add <file>`, or drop it with `backlog rm <id>` and then `git add <file>` to stage the deletion. |
+| `<id> was removed on one side and edited on the other` | Keep it with `git add <file>`, or drop it with `backlog rm <id>` (it also stages the deletion). |
 | `the entry file ... is missing but this branch tracks it` | The file was deleted by hand while its pin refs still exist. `git restore <file>`. |
 | `this checkout deletes entry ... pin refs are kept` or `the staged change deletes entry ...` (warning) | A `backlog rm` removed an entry that another branch or worktree still pins. Nothing is wrong: commit the deletion. `backlog gc-refs` drops the refs later. |
 | `pin refs: N entries have no local pin ref` (warning) | A fresh clone or CI has no pin refs. `backlog repair-refs` recreates them for this checkout. |
-| `pins: ... not in this clone` or `... on no remote branch` (warning) | `backlog repin` (`--dry` previews). Entries it cannot re-pin alone print the `backlog edit <id> <locations>` to run once you have checked the lines at `HEAD`. |
+| `pins: ... on no remote branch` (warning) | `backlog repin` (`--dry` previews), once the work is on a remote branch. |
+| `pins: ... not in this clone` (warning) | The pinned commit is gone from this clone. Check the lines at `HEAD`, then run `backlog edit <id> <locations>` (`backlog repin` prints the command). |
 | `pin ref ... points to ..., not to the commit it names` | `backlog repair-refs` repoints it. |
-| `tag "x" is no longer in the configured tags` (warning) | The vocabulary dropped the tag. Nothing breaks; to move entries to another tag, `backlog tags rename x NEW`. |
+| `tag "x" is no longer in the configured tags (N entries: ...)` (warning) | The vocabulary dropped the tag. Nothing breaks; to move the entries to another tag, `backlog tags rename x NEW` (it also adds NEW to the vocabulary). |
 | `N entries on schema 1, run backlog migrate` (warning) | Some entries are on an older schema. Reading works; changing an entry upgrades just that file. Tell the user; `backlog migrate` (`--dry-run` previews it) is theirs to run, and entries it skips (the seal does not verify, or the upgrade would be an invalid entry) are theirs to review. `resolve` and `reopen` refuse an invalid entry and name the problems; fix it with `backlog edit`. |
 | `skill: ... is out of date`, `... is locally modified`, `git hook: not installed in this clone` (warning) | Managed files need a refresh. Tell the user; `backlog migrate` is theirs to run (`backlog init --force-skill` restores a locally modified skill). |
 | `legacy pin ref` | The repository still has refs from the Nushell tool. Tell the user to run `backlog migrate` once. |
