@@ -3,7 +3,10 @@ use std::borrow::Cow;
 use camino::{Utf8Path, Utf8PathBuf};
 
 use super::backlogs::Backlogs;
-use super::{DeniedVerb, Scan, Verb, Verdict, entry_shaped, program_name, real_path, reseal_of};
+use super::{
+    CmdletUse, DeniedVerb, Effect, Scan, Verb, Verdict, entry_shaped, program_name, real_path,
+    reseal_of,
+};
 
 named_enum! {
     enum ReadOnlyCommand {
@@ -40,6 +43,19 @@ named_enum! {
         Less = "less",
         Diff = "diff",
         Fc = "fc",
+    }
+}
+
+impl ReadOnlyCommand {
+    fn produces_content(self) -> bool {
+        matches!(self, Self::GetContent | Self::Gc | Self::Cat | Self::Type)
+    }
+
+    fn lists_directory(self) -> bool {
+        matches!(
+            self,
+            Self::GetChildItem | Self::Ls | Self::Dir | Self::Gci | Self::Fd
+        )
     }
 }
 
@@ -86,6 +102,128 @@ named_enum! {
         Iwr = "iwr",
         Curl = "curl",
         Wget = "wget",
+    }
+}
+
+impl MutatingCommand {
+    fn effect(self) -> Effect {
+        match self {
+            Self::RemoveItem
+            | Self::Ri
+            | Self::Rm
+            | Self::Rmdir
+            | Self::Rd
+            | Self::Del
+            | Self::Erase => Effect::Deletes,
+            Self::MoveItem
+            | Self::Mi
+            | Self::Mv
+            | Self::Move
+            | Self::RenameItem
+            | Self::Rni
+            | Self::Ren => Effect::Moves,
+            Self::CopyItem | Self::Cpi | Self::Cp | Self::Copy => Effect::CopiesOnto,
+            Self::NewItem | Self::Ni | Self::Mkdir | Self::Md => Effect::Creates,
+            Self::ClearContent | Self::Clc => Effect::Clears,
+            Self::SetContent
+            | Self::Sc
+            | Self::AddContent
+            | Self::Ac
+            | Self::OutFile
+            | Self::SetItem
+            | Self::Si
+            | Self::SetItemProperty
+            | Self::Sp
+            | Self::TeeObject
+            | Self::Tee
+            | Self::ExportCsv
+            | Self::ExportClixml
+            | Self::InvokeWebRequest
+            | Self::Iwr
+            | Self::Curl
+            | Self::Wget => Effect::Writes,
+        }
+    }
+}
+
+named_enum! {
+    enum CopyCommand {
+        CopyItem = "copy-item",
+        Cpi = "cpi",
+        Cp = "cp",
+        Copy = "copy",
+    }
+}
+
+named_enum! {
+    enum FlowKeyword {
+        If = "if",
+        Elseif = "elseif",
+        While = "while",
+        Until = "until",
+        Switch = "switch",
+        For = "for",
+    }
+}
+
+named_enum! {
+    enum LogicalOperator {
+        And = "-and",
+        Or = "-or",
+        Xor = "-xor",
+    }
+}
+
+named_enum! {
+    enum ComparisonOperator {
+        Eq = "eq",
+        Ne = "ne",
+        Gt = "gt",
+        Ge = "ge",
+        Lt = "lt",
+        Le = "le",
+        Like = "like",
+        NotLike = "notlike",
+        Match = "match",
+        NotMatch = "notmatch",
+        Contains = "contains",
+        NotContains = "notcontains",
+        In = "in",
+        NotIn = "notin",
+        Is = "is",
+        IsNot = "isnot",
+    }
+}
+
+named_enum! {
+    enum AmbientVariable {
+        Temp = "env:temp",
+        Tmp = "env:tmp",
+        Tmpdir = "env:tmpdir",
+        UserProfile = "env:userprofile",
+        LocalAppData = "env:localappdata",
+        AppData = "env:appdata",
+        ProgramData = "env:programdata",
+        Home = "home",
+    }
+}
+
+impl AmbientVariable {
+    fn value(self) -> Option<String> {
+        let from_environment = |names: &[&str]| {
+            names
+                .iter()
+                .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+        };
+        match self {
+            Self::Temp | Self::Tmp | Self::Tmpdir => from_environment(&["TEMP", "TMP", "TMPDIR"])
+                .or_else(|| std::env::temp_dir().to_str().map(str::to_owned)),
+            Self::UserProfile => from_environment(&["USERPROFILE"]),
+            Self::LocalAppData => from_environment(&["LOCALAPPDATA"]),
+            Self::AppData => from_environment(&["APPDATA"]),
+            Self::ProgramData => from_environment(&["PROGRAMDATA"]),
+            Self::Home => from_environment(&["HOME", "USERPROFILE"]),
+        }
     }
 }
 
@@ -230,31 +368,58 @@ impl Resolved {
 }
 
 struct Variables {
-    entries: Vec<(String, String)>,
+    entries: Vec<(String, Option<String>)>,
+    carriers: Vec<String>,
 }
 
 impl Variables {
     fn seeded(cwd: &Utf8Path) -> Self {
         Self {
-            entries: vec![("pwd".to_owned(), cwd.as_str().to_owned())],
+            entries: vec![("pwd".to_owned(), Some(cwd.as_str().to_owned()))],
+            carriers: Vec::new(),
         }
+    }
+
+    fn key(name: &str) -> String {
+        let lowered = name.trim().trim_start_matches('$').to_lowercase();
+        lowered.trim_matches(['{', '}']).to_owned()
     }
 
     fn set(&mut self, name: &str, value: Option<String>) {
-        let key = name.trim().trim_start_matches('$').to_lowercase();
-        let key = key.trim_matches(['{', '}']).to_owned();
+        let key = Self::key(name);
         self.entries.retain(|(known, _)| *known != key);
-        if let Some(value) = value {
-            self.entries.push((key, value));
-        }
+        self.entries.push((key, value));
     }
 
-    fn lookup(&self, name: &str) -> Option<&str> {
+    fn mark_carrier(&mut self, name: &str) {
+        self.carriers.push(Self::key(name));
+    }
+
+    fn carries(&self, text: &str) -> bool {
+        let chars: Vec<char> = text.chars().collect();
+        let mut index = 0;
+        while let Some(&c) = chars.get(index) {
+            index += 1;
+            if c != '$' {
+                continue;
+            }
+            let (name, end) = variable_name(&chars, index);
+            if let Some(name) = name {
+                if self.carriers.contains(&Self::key(&name)) {
+                    return true;
+                }
+                index = end;
+            }
+        }
+        false
+    }
+
+    fn lookup(&self, name: &str) -> Option<String> {
         let key = name.to_lowercase();
-        self.entries
-            .iter()
-            .find(|(known, _)| *known == key)
-            .map(|(_, value)| value.as_str())
+        match self.entries.iter().find(|(known, _)| *known == key) {
+            Some((_, value)) => value.clone(),
+            None => AmbientVariable::parse(&key).and_then(AmbientVariable::value),
+        }
     }
 
     fn expand_into(&self, segment: &str, out: &mut String) -> bool {
@@ -275,7 +440,7 @@ impl Variables {
                 }
                 Some(name) => {
                     match self.lookup(&name) {
-                        Some(value) => out.push_str(value),
+                        Some(value) => out.push_str(&value),
                         None => {
                             unresolved = true;
                             out.extend(chars.iter().skip(index).take(end - index));
@@ -351,6 +516,7 @@ struct Lexer {
     word: Word,
     started: bool,
     redirect_pending: bool,
+    condition_depth: usize,
 }
 
 impl Lexer {
@@ -367,8 +533,39 @@ impl Lexer {
         if self.redirect_pending {
             self.redirect_pending = false;
             self.current.redirects.push(word);
+        } else if self.condition_depth == 1
+            && LogicalOperator::parse(&word.raw().to_lowercase()).is_some()
+        {
+            self.end_statement(false);
         } else {
             self.current.words.push(word);
+        }
+    }
+
+    fn open_group(&mut self) {
+        self.end_word();
+        if self.condition_depth > 0 {
+            self.condition_depth += 1;
+            return;
+        }
+        let opens_condition = matches!(
+            self.current.words.as_slice(),
+            [only] if FlowKeyword::parse(&only.raw().to_lowercase()).is_some()
+        );
+        if opens_condition {
+            self.current.words.clear();
+            self.condition_depth = 1;
+        }
+    }
+
+    fn close_group(&mut self) {
+        self.end_word();
+        if self.condition_depth == 0 {
+            return;
+        }
+        self.condition_depth -= 1;
+        if self.condition_depth == 0 {
+            self.end_statement(false);
         }
     }
 
@@ -506,9 +703,17 @@ impl Lexer {
                     self.pos += 1;
                     self.end_statement(false);
                 }
-                ' ' | '\t' | '(' | ')' | ',' => {
+                ' ' | '\t' | ',' => {
                     self.pos += 1;
                     self.end_word();
+                }
+                '(' => {
+                    self.pos += 1;
+                    self.open_group();
+                }
+                ')' => {
+                    self.pos += 1;
+                    self.close_group();
                 }
                 '`' => {
                     self.pos += 1;
@@ -573,6 +778,9 @@ impl Lexer {
                 '$' if self.peek(1) == Some('(') => {
                     self.pos += 2;
                     self.end_word();
+                    if self.condition_depth > 0 {
+                        self.condition_depth += 1;
+                    }
                 }
                 '$' if self.peek(1) == Some('{') => {
                     let close =
@@ -614,6 +822,7 @@ fn parse(source: &str) -> Vec<Statement> {
         word: Word::default(),
         started: false,
         redirect_pending: false,
+        condition_depth: 0,
     };
     lexer.run();
     lexer.statements
@@ -713,8 +922,9 @@ fn is_cmdlet_shaped(name: &str) -> bool {
     })
 }
 
+#[derive(Clone, Copy)]
 enum Kind {
-    ReadOnly,
+    ReadOnly(ReadOnlyCommand),
     Backlog,
     ChangeDir,
     Posix(Verb),
@@ -730,8 +940,8 @@ fn kind_of(name: &str) -> Kind {
     if lowered == "backlog" || lowered == "just" {
         return Kind::Backlog;
     }
-    if ReadOnlyCommand::parse(&lowered).is_some() {
-        return Kind::ReadOnly;
+    if let Some(command) = ReadOnlyCommand::parse(&lowered) {
+        return Kind::ReadOnly(command);
     }
     if DirectoryChange::parse(&lowered).is_some() {
         return Kind::ChangeDir;
@@ -756,16 +966,175 @@ fn kind_of(name: &str) -> Kind {
     Kind::External
 }
 
+const NEGATIONS: [&str; 2] = ["!", "-not"];
+const VALUED_PARAMETERS: [&str; 14] = [
+    "filter",
+    "include",
+    "exclude",
+    "credential",
+    "fromsession",
+    "tosession",
+    "value",
+    "encoding",
+    "stream",
+    "delimiter",
+    "width",
+    "inputobject",
+    "newname",
+    "itemtype",
+];
+
 fn leading_command<'a>(words: &'a [Word], variables: &Variables) -> Option<(Resolved, &'a [Word])> {
     let mut rest = words;
     while let Some((first, tail)) = rest.split_first() {
-        if first.raw() == CALL_OPERATOR {
+        let raw = first.raw();
+        if raw == CALL_OPERATOR || NEGATIONS.iter().any(|mark| raw.eq_ignore_ascii_case(mark)) {
             rest = tail;
         } else {
             return Some((first.resolve(variables), tail));
         }
     }
     None
+}
+
+fn without_assignment(words: &[Word]) -> &[Word] {
+    match (words.first(), words.get(1)) {
+        (Some(first), Some(operator)) if first.raw().starts_with('$') && operator.raw() == "=" => {
+            words.get(2..).unwrap_or(&[])
+        }
+        _ => words,
+    }
+}
+
+enum Parameter {
+    Source,
+    Destination,
+    Valued,
+    Switch,
+}
+
+struct Flag {
+    name: String,
+    inline: bool,
+}
+
+fn flag_of(text: &str) -> Option<Flag> {
+    if let Some(letter) = text.strip_prefix('/')
+        && letter.len() == 1
+        && letter.starts_with(|c: char| c.is_ascii_alphabetic())
+    {
+        return Some(Flag {
+            name: String::new(),
+            inline: false,
+        });
+    }
+    let body = text.strip_prefix('-')?;
+    if !body.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let (name, inline) = match body.split_once(':') {
+        Some((name, _)) => (name, true),
+        None => (body, false),
+    };
+    Some(Flag {
+        name: name.to_lowercase(),
+        inline,
+    })
+}
+
+fn abbreviates(name: &str, full: &str, minimum: usize) -> bool {
+    name.len() >= minimum && full.starts_with(name)
+}
+
+fn parameter_of(name: &str) -> Parameter {
+    if abbreviates(name, "path", 1)
+        || abbreviates(name, "literalpath", 1)
+        || abbreviates(name, "pspath", 2)
+    {
+        return Parameter::Source;
+    }
+    if abbreviates(name, "destination", 1) {
+        return Parameter::Destination;
+    }
+    if VALUED_PARAMETERS
+        .iter()
+        .any(|full| abbreviates(name, full, 2))
+    {
+        return Parameter::Valued;
+    }
+    Parameter::Switch
+}
+
+fn has_explicit_target(args: &[Resolved]) -> bool {
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        index += 1;
+        let Some(flag) = flag_of(&arg.text) else {
+            return true;
+        };
+        match parameter_of(&flag.name) {
+            Parameter::Source | Parameter::Destination => return true,
+            Parameter::Valued if !flag.inline => index += 1,
+            Parameter::Valued | Parameter::Switch => {}
+        }
+    }
+    false
+}
+
+fn copy_writes<'a>(walk: &Walk, args: &'a [Resolved]) -> Option<&'a Resolved> {
+    let mut positional: Vec<&Resolved> = Vec::new();
+    let mut written: Vec<&Resolved> = Vec::new();
+    let mut source_named = false;
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        index += 1;
+        let Some(flag) = flag_of(&arg.text) else {
+            positional.push(arg);
+            continue;
+        };
+        let value = if flag.inline {
+            Some(arg)
+        } else {
+            args.get(index)
+        };
+        let parameter = parameter_of(&flag.name);
+        if !flag.inline && !matches!(parameter, Parameter::Switch) {
+            index += 1;
+        }
+        match parameter {
+            Parameter::Source => source_named = true,
+            Parameter::Destination => written.extend(value),
+            Parameter::Valued | Parameter::Switch => {}
+        }
+    }
+    let first_written = usize::from(!source_named);
+    written.extend(positional.into_iter().skip(first_written));
+    written.into_iter().find(|arg| walk.hits(arg))
+}
+
+fn mutation_target<'a>(walk: &Walk, copies: bool, args: &'a [Resolved]) -> Option<&'a Resolved> {
+    if copies {
+        copy_writes(walk, args)
+    } else {
+        args.iter().find(|arg| walk.hits(arg))
+    }
+}
+
+fn leads_with_content(args: &[Resolved]) -> bool {
+    args.iter()
+        .find_map(|arg| ReadOnlyCommand::parse(&arg.text.to_lowercase()))
+        .is_some_and(ReadOnlyCommand::produces_content)
+}
+
+fn is_comparison(name: &str, args: &[Resolved]) -> bool {
+    let plain_variable = name.strip_prefix('$').is_some_and(|rest| {
+        !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    });
+    plain_variable
+        && args
+            .first()
+            .and_then(|arg| arg.text.strip_prefix('-'))
+            .is_some_and(|operator| ComparisonOperator::parse(&operator.to_lowercase()).is_some())
 }
 
 pub fn classify(source: &str, cwd: &Utf8Path, backlogs: &Backlogs) -> Verdict {
@@ -777,56 +1146,81 @@ pub fn classify(source: &str, cwd: &Utf8Path, backlogs: &Backlogs) -> Verdict {
     };
     let mut verdict = Verdict::Allow;
     let mut tainted = false;
+    let mut content_tainted = false;
     for (index, statement) in statements.iter().enumerate() {
         if !statement.piped {
             tainted = false;
+            content_tainted = false;
         }
         let tainted_before = tainted;
+        let content_tainted_before = content_tainted;
         for target in &statement.redirects {
             let resolved = target.resolve(&walk.variables);
             if resolved.text != REDIRECT_SINK && walk.hits(&resolved) {
                 return Verdict::Deny(DeniedVerb::Redirect);
             }
         }
-        if let Some(first) = statement.words.first()
+        let mut words: &[Word] = &statement.words;
+        let mut assigned_to: Option<String> = None;
+        if let Some(first) = words.first()
             && first.raw().starts_with('$')
         {
-            let separate = statement.words.get(1).is_some_and(|word| word.raw() == "=");
-            let assigned = if separate {
-                let value = (statement.words.len() == 3)
-                    .then(|| statement.words.get(2))
-                    .flatten();
-                Some((first.raw(), value.cloned()))
-            } else if statement.words.len() == 1 {
-                first
-                    .split_assignment()
-                    .map(|(name, value)| (name, Some(value)))
-            } else {
-                None
-            };
-            if let Some((name, value)) = assigned {
+            if words.get(1).is_some_and(|word| word.raw() == "=") {
+                let value = if words.len() == 3 { words.get(2) } else { None };
                 let resolved = value.map(|word| word.resolve(&walk.variables));
                 walk.variables.set(
-                    &name,
+                    &first.raw(),
                     resolved
+                        .filter(|resolved| !resolved.unresolved)
+                        .map(|resolved| resolved.text),
+                );
+                if words.len() <= 3 {
+                    continue;
+                }
+                assigned_to = Some(first.raw());
+                words = without_assignment(words);
+            } else if words.len() == 1
+                && let Some((name, value)) = first.split_assignment()
+            {
+                let resolved = value.resolve(&walk.variables);
+                walk.variables.set(
+                    &name,
+                    Some(resolved)
                         .filter(|resolved| !resolved.unresolved)
                         .map(|resolved| resolved.text),
                 );
                 continue;
             }
         }
-        let Some((command, args)) = leading_command(&statement.words, &walk.variables) else {
+        let Some((command, args)) = leading_command(words, &walk.variables) else {
             continue;
         };
         let resolved_args: Vec<Resolved> = args
             .iter()
             .map(|word| word.resolve(&walk.variables))
             .collect();
-        let own_targets = resolved_args.iter().any(|arg| walk.hits(arg));
+        let first_hit = resolved_args.iter().find(|arg| walk.hits(arg));
+        let direct = first_hit.is_some();
+        let carried = walk.variables.carries(&command.text)
+            || resolved_args
+                .iter()
+                .any(|arg| walk.variables.carries(&arg.text));
         let name = if command.unresolved {
             command.text.clone()
         } else {
             command_name(&command.text)
+        };
+        let lowered = name.to_lowercase();
+        let kind = kind_of(&name);
+        let implicit = matches!(kind, Kind::ReadOnly(listing) if listing.lists_directory())
+            && resolved_args.iter().all(|arg| arg.text.starts_with('-'))
+            && backlogs.is_dir(&walk.cwd);
+        let deny = |effect: Effect, target: Option<&str>| {
+            Verdict::Deny(DeniedVerb::Cmdlet(CmdletUse::new(
+                &command.text,
+                effect,
+                target,
+            )))
         };
         let normalised_args = || -> Vec<Cow<'_, str>> {
             resolved_args
@@ -834,15 +1228,13 @@ pub fn classify(source: &str, cwd: &Utf8Path, backlogs: &Backlogs) -> Verdict {
                 .map(|arg| Cow::Owned(arg.text.replace('\\', "/")))
                 .collect()
         };
-        let found = match kind_of(&name) {
-            Kind::ReadOnly => Verdict::Allow,
-            Kind::External => {
-                if resolved_args.iter().any(|arg| walk.hits_an_entry(arg)) {
-                    Verdict::Deny(DeniedVerb::Cmdlet)
-                } else {
-                    Verdict::Allow
-                }
-            }
+        let found = match kind {
+            Kind::ReadOnly(_) => Verdict::Allow,
+            Kind::External => match resolved_args.iter().find(|arg| walk.hits_an_entry(arg)) {
+                Some(arg) => deny(Effect::Targets, Some(&arg.text)),
+                None if carried => deny(Effect::Held, None),
+                None => Verdict::Allow,
+            },
             Kind::Backlog => {
                 let mut words = vec![command.text.clone()];
                 words.extend(resolved_args.iter().map(|arg| arg.text.clone()));
@@ -868,7 +1260,7 @@ pub fn classify(source: &str, cwd: &Utf8Path, backlogs: &Backlogs) -> Verdict {
             }
             Kind::Script => {
                 let mutating_ahead = statements.iter().skip(index + 1).any(|later| {
-                    leading_command(&later.words, &walk.variables).is_some_and(
+                    leading_command(without_assignment(&later.words), &walk.variables).is_some_and(
                         |(later_command, _)| {
                             matches!(
                                 kind_of(&command_name(&later_command.text)),
@@ -877,8 +1269,9 @@ pub fn classify(source: &str, cwd: &Utf8Path, backlogs: &Backlogs) -> Verdict {
                         },
                     )
                 });
-                if (tainted_before || own_targets) && mutating_ahead {
-                    Verdict::Deny(DeniedVerb::Cmdlet)
+                let sourced = direct && !leads_with_content(&resolved_args);
+                if (tainted_before || sourced || carried) && mutating_ahead {
+                    deny(Effect::Drives, None)
                 } else {
                     Verdict::Allow
                 }
@@ -890,40 +1283,58 @@ pub fn classify(source: &str, cwd: &Utf8Path, backlogs: &Backlogs) -> Verdict {
                     .collect::<Vec<_>>()
                     .join(" ");
                 let nested = classify(&inline, &walk.cwd, backlogs);
-                if own_targets || (tainted_before && statement.piped) {
-                    Verdict::Deny(DeniedVerb::Cmdlet)
-                } else {
-                    nested
+                match first_hit {
+                    Some(arg) => deny(Effect::Targets, Some(&arg.text)),
+                    None if tainted_before && statement.piped => deny(Effect::Piped, None),
+                    None if carried => deny(Effect::Held, None),
+                    None => nested,
                 }
             }
             Kind::Mutating => {
-                let consumes_pipeline = tainted_before
-                    && statement.piped
-                    && takes_pipeline_paths(&name, &resolved_args);
-                if own_targets || consumes_pipeline {
-                    Verdict::Deny(DeniedVerb::Cmdlet)
+                let copies = CopyCommand::parse(&lowered).is_some();
+                let effect = MutatingCommand::parse(&lowered)
+                    .map_or(Effect::Writes, MutatingCommand::effect);
+                if let Some(arg) = mutation_target(&walk, copies, &resolved_args) {
+                    deny(effect, Some(&arg.text))
+                } else if statement.piped
+                    && ((tainted_before && takes_pipeline_paths(&lowered, &resolved_args))
+                        || (content_tainted_before && !has_explicit_target(&resolved_args)))
+                {
+                    deny(Effect::Piped, None)
+                } else if carried && !copies {
+                    deny(Effect::Held, None)
                 } else {
                     Verdict::Allow
                 }
             }
-            Kind::Expression => {
-                if own_targets {
-                    Verdict::Deny(DeniedVerb::Cmdlet)
-                } else {
-                    Verdict::Allow
+            Kind::Expression => match first_hit {
+                Some(arg) if !is_comparison(&name, &resolved_args) => {
+                    deny(Effect::Targets, Some(&arg.text))
                 }
-            }
+                Some(_) | None => Verdict::Allow,
+            },
         };
         verdict = verdict.or(found);
         if matches!(verdict, Verdict::Deny(_)) {
             return verdict;
         }
-        tainted |= own_targets;
+        let produces_paths =
+            !matches!(kind, Kind::ReadOnly(producer) if producer.produces_content());
+        content_tainted |= direct && !produces_paths;
+        let path_hits = direct && !leads_with_content(&resolved_args);
+        if (path_hits || carried || implicit) && produces_paths {
+            tainted = true;
+            if let Some(variable) = assigned_to {
+                walk.variables.mark_carrier(&variable);
+            }
+        }
     }
     verdict
 }
 
-fn takes_pipeline_paths(name: &str, args: &[Resolved]) -> bool {
-    let lowered = name.to_lowercase();
-    ContentSink::parse(&lowered).is_none() || args.iter().all(|arg| arg.text.starts_with('-'))
+fn takes_pipeline_paths(lowered: &str, args: &[Resolved]) -> bool {
+    if CopyCommand::parse(lowered).is_some() {
+        return false;
+    }
+    ContentSink::parse(lowered).is_none() || !has_explicit_target(args)
 }

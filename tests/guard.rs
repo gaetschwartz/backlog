@@ -3,8 +3,8 @@ use std::os::unix::fs::symlink;
 
 use backlog::guard::backlogs::Backlogs;
 use backlog::guard::{
-    DeniedVerb, GitSubcommand, Reseal, Verb, Verdict, classify_bash, is_entry_name, powershell,
-    real_path, scope_includes_entries,
+    CmdletUse, DeniedVerb, Effect, GitSubcommand, Reseal, Verb, Verdict, classify_bash,
+    is_entry_name, powershell, real_path, scope_includes_entries,
 };
 use camino::{Utf8Path, Utf8PathBuf};
 
@@ -590,8 +590,7 @@ fn commands_that_re_seal_entries_ask_the_user() {
     }
     for command in [
         "backlog migrate",
-        "backlog migrate --dry-run",
-        "just backlog migrate --dry-run",
+        "just backlog migrate -r",
         "sudo backlog migrate -r",
         "git status && backlog migrate",
         "backlog.exe migrate",
@@ -607,6 +606,16 @@ fn commands_that_re_seal_entries_ask_the_user() {
         ps_verdict("backlog edit abc123 --adopt"),
         Verdict::Ask(Reseal::Adopt)
     );
+    for command in [
+        "backlog migrate --dry-run",
+        "just backlog migrate --dry-run",
+        "backlog migrate -r --dry-run",
+        "git status && backlog migrate --dry-run",
+        "sh -c 'backlog migrate --dry-run'",
+    ] {
+        assert_eq!(full_verdict(command), Verdict::Allow, "{command}");
+    }
+    assert_eq!(ps_verdict("backlog migrate --dry-run"), Verdict::Allow);
     assert_eq!(
         ps_verdict("backlog.exe migrate"),
         Verdict::Ask(Reseal::Migrate)
@@ -629,7 +638,11 @@ fn a_denial_outranks_a_re_seal_question() {
     );
     assert_eq!(
         ps_verdict("backlog migrate; Remove-Item backlog/abc123.toml"),
-        Verdict::Deny(DeniedVerb::Cmdlet)
+        Verdict::Deny(DeniedVerb::Cmdlet(CmdletUse::new(
+            "Remove-Item",
+            Effect::Deletes,
+            Some("backlog/abc123.toml")
+        )))
     );
 }
 
@@ -642,6 +655,203 @@ fn the_re_seal_reasons_name_the_command_and_leave_the_decision_to_the_user() {
     assert_eq!(
         Reseal::Migrate.reason(),
         "backlog migrate re-seals every entry it upgrades; only the user approves this"
+    );
+}
+
+#[test]
+fn powershell_reads_of_an_entry_are_allowed_wherever_they_sit() {
+    assert_ps_allowed(&[
+        r"Copy-Item backlog/abc123.toml $env:TEMP\x.toml",
+        r"Copy-Item -Path backlog/abc123.toml -Destination $env:TEMP\x.toml",
+        r"Copy-Item -LiteralPath:backlog/abc123.toml -Destination:$env:TEMP\x.toml -Force",
+        r"Copy-Item -Force backlog/abc123.toml $env:TEMP\x.toml",
+        "cp backlog/abc123.toml x.txt",
+        "copy backlog/abc123.toml x.txt",
+        r"Copy-Item backlog $env:TEMP\backup -Recurse",
+        "if (Test-Path backlog/abc123.toml) { 'yes' }",
+        "if (Test-Path backlog/abc123.toml) { 'yes' } else { 'no' }",
+        "if (-not (Test-Path backlog/abc123.toml)) { 'missing' }",
+        "if ((Get-Item backlog/abc123.toml).Length -gt 0) { 'full' }",
+        "if ((Test-Path backlog/abc123.toml) -and (Test-Path notes.txt)) { 'both' }",
+        "while (Test-Path backlog/abc123.toml) { Start-Sleep 1 }",
+        "if ($x -eq 'backlog/abc123.toml') { 'same' }",
+        "foreach ($f in Get-ChildItem backlog) { Get-Content $f.FullName }",
+        "Get-ChildItem backlog | ForEach-Object { Get-Content $_.FullName }",
+        "& { Get-Content backlog/abc123.toml }",
+        r"Get-Content backlog/abc123.toml | Set-Content $env:TEMP/copy.toml",
+        r#"Get-Content backlog/abc123.toml | Out-File "$env:TEMP\copy.toml""#,
+        "Get-Content backlog/abc123.toml | Add-Content notes.txt",
+        r"Select-String x backlog/abc123.toml | Out-File $env:TEMP\hits.txt",
+        r"Get-FileHash backlog/abc123.toml | Export-Csv $env:TEMP\hash.csv",
+        r"Get-Content backlog/abc123.toml | ForEach-Object { Set-Content $env:TEMP/x.txt $_ }",
+        "foreach ($line in Get-Content backlog/abc123.toml) { Add-Content notes.txt $line }",
+        "$c = Get-Content backlog/abc123.toml; $c.Length",
+        "$len = (Get-Item backlog/abc123.toml).Length",
+        "$files = Get-ChildItem backlog; $files.Count",
+        r"Set-Content $env:TMP\abc123.toml x",
+        "Get-Content backlog/abc123.toml | Set-Content -Path $env:TEMP/x.txt",
+        "Get-Content backlog/abc123.toml | Out-File -FilePath x.txt",
+        "$f = Get-ChildItem backlog; Remove-Item $foo",
+        "$f = Get-ChildItem backlog; Remove-Item $f2.Path",
+        r"Remove-Item $env:TEMP\old.txt",
+    ]);
+}
+
+#[test]
+fn powershell_writes_next_to_those_reads_stay_denied() {
+    assert_ps_denied(&[
+        "Get-ChildItem backlog | Remove-Item",
+        r"Get-ChildItem backlog\*.toml | Move-Item $env:TEMP",
+        "Get-ChildItem backlog | ForEach-Object { Remove-Item $_ }",
+        "Get-Item backlog/abc123.toml | Remove-Item",
+        "Resolve-Path backlog/abc123.toml | Remove-Item",
+        "Select-String x backlog/abc123.toml | Remove-Item",
+        "cd backlog; Get-ChildItem | Remove-Item",
+        "foreach ($f in Get-ChildItem backlog) { Remove-Item $f }",
+        "$files = Get-ChildItem backlog; $files | Remove-Item",
+        "$files = Get-ChildItem backlog; Remove-Item $files",
+        "$files = Get-ChildItem backlog; foreach ($f in $files) { Remove-Item $f }",
+        "Copy-Item x backlog/abc123.toml",
+        "Copy-Item x.txt backlog",
+        "Copy-Item -Path x -Destination backlog/abc123.toml",
+        "Copy-Item x -Destination:backlog/abc123.toml",
+        "Copy-Item -Path x backlog/abc123.toml",
+        "Copy-Item -Force x backlog/abc123.toml",
+        "Copy-Item backlog/abc123.toml backlog/def456.toml",
+        "cp x backlog/abc123.toml",
+        "copy x backlog/abc123.toml",
+        "Move-Item backlog/abc123.toml x",
+        "mv backlog/abc123.toml x",
+        "move backlog/abc123.toml x",
+        "ren backlog/abc123.toml y.toml",
+        "Rename-Item backlog/abc123.toml y.toml",
+        "Get-Content a | Set-Content backlog/abc123.toml",
+        "Get-Content backlog/abc123.toml | Set-Content backlog/def456.toml",
+        "Get-Content a | Out-File backlog/abc123.toml",
+        "Get-Content backlog/abc123.toml > backlog/def456.toml",
+        "Get-Content backlog/abc123.toml | Set-Content",
+        "(Get-Content backlog/abc123.toml) | Add-Content",
+        "Get-Content backlog/abc123.toml | Set-Content -Value x",
+        "Get-Content backlog/abc123.toml | Clear-Content",
+        "Get-ChildItem backlog | Set-Content -Value x",
+        "cmd /c copy /y x backlog/abc123.toml",
+        "if (Test-Path x) { Remove-Item backlog/abc123.toml }",
+        "if (Test-Path backlog/abc123.toml) { Remove-Item backlog/abc123.toml }",
+        "if ((Test-Path x) -and (Remove-Item backlog/abc123.toml)) { 'x' }",
+        "if (Test-Path x) { 'a' } else { Set-Content backlog/abc123.toml x }",
+        "while ($true) { Remove-Item backlog/abc123.toml }",
+        "$gone = Remove-Item backlog/abc123.toml",
+        "$env:TEMP = $unknown; Set-Content $env:TEMP/abc123.toml x",
+        "Set-Content $dir/abc123.toml x",
+    ]);
+}
+
+#[test]
+fn a_powershell_denial_says_what_was_seen() {
+    let cmdlet = |command: &str, effect: Effect, target: Option<&str>| {
+        Verdict::Deny(DeniedVerb::Cmdlet(CmdletUse::new(command, effect, target)))
+    };
+    assert_eq!(
+        ps_verdict("Set-Content backlog/abc123.toml x"),
+        cmdlet("Set-Content", Effect::Writes, Some("backlog/abc123.toml"))
+    );
+    assert_eq!(
+        ps_verdict("Get-ChildItem backlog | Remove-Item"),
+        cmdlet("Remove-Item", Effect::Piped, None)
+    );
+    assert_eq!(
+        ps_verdict("Move-Item backlog/abc123.toml x"),
+        cmdlet("Move-Item", Effect::Moves, Some("backlog/abc123.toml"))
+    );
+    assert_eq!(
+        ps_verdict("Copy-Item x backlog/abc123.toml"),
+        cmdlet("Copy-Item", Effect::CopiesOnto, Some("backlog/abc123.toml"))
+    );
+    assert_eq!(
+        ps_verdict("Get-Content a | Set-Content backlog/abc123.toml"),
+        cmdlet("Set-Content", Effect::Writes, Some("backlog/abc123.toml"))
+    );
+    assert_eq!(
+        ps_verdict("Get-ChildItem backlog | ForEach-Object { Remove-Item $_ }"),
+        cmdlet("ForEach-Object", Effect::Drives, None)
+    );
+    assert_eq!(
+        ps_verdict("$f = Get-ChildItem backlog; Remove-Item $f"),
+        cmdlet("Remove-Item", Effect::Held, None)
+    );
+}
+
+#[test]
+fn cmd_launched_from_bash_goes_through_the_nested_classifier() {
+    assert_all_denied(&[
+        r#"cmd //c "del backlog\\abc123.toml""#,
+        r#"cmd //c "del backlog\abc123.toml""#,
+        r"cmd /c del backlog\abc123.toml",
+        r#"cmd.exe //C "del backlog\abc123.toml""#,
+        r#"cmd //s //c "move backlog\abc123.toml x""#,
+        r#"cmd //c "echo x > backlog\abc123.toml""#,
+        r#"cd /tmp && cmd //c "del @PROJ@\backlog\abc123.toml""#,
+    ]);
+    assert_all_allowed(&[
+        r#"cmd //c "type backlog\abc123.toml""#,
+        r#"cmd //c "dir backlog""#,
+        r#"cmd //c "copy backlog\abc123.toml x.txt""#,
+        r#"cmd //c "copy /y backlog\abc123.toml x.txt""#,
+        r#"cmd //c "del notes.txt""#,
+        "cmd //c echo hi",
+    ]);
+}
+
+#[test]
+fn patch_is_a_writer_verb() {
+    assert_all_denied(&[
+        "patch backlog/abc123.toml fix.diff",
+        "patch -p1 backlog/abc123.toml < x.diff",
+        "patch -d backlog -p1 < x.diff",
+        "cd backlog && patch -p1 < x.diff",
+        "sudo patch backlog/abc123.toml x.diff",
+        "ls backlog/*.toml | xargs patch",
+    ]);
+    assert_all_allowed(&["patch -p1 < x.diff", "patch src/main.rs fix.diff"]);
+    assert_eq!(
+        verdict("patch backlog/abc123.toml fix.diff"),
+        Some(DeniedVerb::Command(Verb::Patch))
+    );
+}
+
+#[test]
+fn git_checkout_of_another_revision_into_an_entry_is_denied() {
+    assert_all_denied(&[
+        "git checkout abc123 -- backlog/abc123.toml",
+        "git checkout HEAD~1 -- backlog/abc123.toml",
+        "git checkout main -- backlog",
+        "git checkout -f v1.0 -- backlog/abc123.toml",
+        "git checkout main -- src/a.rs backlog/abc123.toml",
+        "git checkout main -- backlog/*.toml",
+        "git restore --source=main backlog/abc123.toml",
+        "git restore --source abc123 backlog/abc123.toml",
+        "git restore -s abc123 --staged backlog/abc123.toml",
+        "git restore --source=HEAD~1 backlog",
+    ]);
+    assert_all_allowed(&[
+        "git checkout -- backlog/abc123.toml",
+        "git checkout HEAD -- backlog/abc123.toml",
+        "git checkout --ours -- backlog/abc123.toml",
+        "git checkout --theirs backlog/abc123.toml",
+        "git checkout --ours --theirs -- backlog/abc123.toml",
+        "git checkout main",
+        "git checkout abc123 -- src/main.rs",
+        "git restore backlog/abc123.toml",
+        "git restore --staged backlog/abc123.toml",
+        "git restore --source=HEAD backlog/abc123.toml",
+        "git restore --source=main src/main.rs",
+        "git add backlog/abc123.toml",
+        "git stash",
+        "git merge main",
+    ]);
+    assert_eq!(
+        verdict("git checkout abc123 -- backlog/abc123.toml"),
+        Some(DeniedVerb::Git(GitSubcommand::Checkout))
     );
 }
 
@@ -666,7 +876,11 @@ fn a_directory_with_a_config_file_is_a_backlog_whatever_the_known_directories_sa
     );
     assert_eq!(
         powershell::classify(r"Remove-Item a\backlog\abc123.toml", &base, &none),
-        Verdict::Deny(DeniedVerb::Cmdlet)
+        Verdict::Deny(DeniedVerb::Cmdlet(CmdletUse::new(
+            "Remove-Item",
+            Effect::Deletes,
+            Some(r"a\backlog\abc123.toml")
+        )))
     );
     assert_eq!(
         classify_bash("rm b/notes/abc123.toml", &base, &none),

@@ -77,6 +77,7 @@ named_enum! {
         Dd = "dd",
         Install = "install",
         Ln = "ln",
+        Patch = "patch",
         Git = "git",
         Find = "find",
         Xargs = "xargs",
@@ -115,6 +116,7 @@ impl Verb {
                 | Self::Dd
                 | Self::Install
                 | Self::Ln
+                | Self::Patch
         )
     }
 
@@ -169,10 +171,54 @@ named_enum! {
     pub enum GitSubcommand {
         Rm = "rm",
         Mv = "mv",
+        Checkout = "checkout",
+        Restore = "restore",
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+named_enum! {
+    pub enum Effect {
+        Writes = "writes",
+        Deletes = "deletes",
+        Moves = "moves",
+        CopiesOnto = "copies onto",
+        Creates = "creates",
+        Clears = "clears",
+        Targets = "is aimed at",
+        Piped = "changes the entries piped into it",
+        Held = "changes the entry paths held in a variable",
+        Drives = "iterates entries while a later command changes them",
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CmdletUse {
+    pub command: String,
+    pub effect: Effect,
+    pub target: Option<String>,
+}
+
+impl CmdletUse {
+    pub fn new(command: &str, effect: Effect, target: Option<&str>) -> Self {
+        Self {
+            command: command.to_owned(),
+            effect,
+            target: target.map(str::to_owned),
+        }
+    }
+}
+
+impl fmt::Display for CmdletUse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.command, self.effect)?;
+        match &self.target {
+            Some(target) => write!(f, " {target}"),
+            None => Ok(()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeniedVerb {
     Command(Verb),
     Git(GitSubcommand),
@@ -180,7 +226,7 @@ pub enum DeniedVerb {
     Script(Verb),
     Redirect,
     InterpreterScript,
-    Cmdlet,
+    Cmdlet(CmdletUse),
     EncodedCommand,
 }
 
@@ -193,7 +239,7 @@ impl fmt::Display for DeniedVerb {
             Self::Script(verb) => write!(f, "{verb} script"),
             Self::Redirect => f.write_str("a redirect into an entry file"),
             Self::InterpreterScript => f.write_str("interpreter script"),
-            Self::Cmdlet => f.write_str("PowerShell command"),
+            Self::Cmdlet(usage) => write!(f, "{usage}"),
             Self::EncodedCommand => f.write_str("encoded PowerShell command"),
         }
     }
@@ -207,6 +253,12 @@ named_enum! {
 }
 
 const ADOPT_FLAG: &str = "--adopt";
+const DRY_RUN_FLAG: &str = "--dry-run";
+const REVISION_SEPARATOR: &str = "--";
+const CURRENT_REVISION: &str = "HEAD";
+const MSYS_CMD_FLAGS: [&str; 4] = ["/c", "/k", "//c", "//k"];
+const SOURCE_OPTION_PREFIX: &str = "--source=";
+const SOURCE_OPTIONS: [&str; 2] = ["--source", "-s"];
 const EXECUTABLE_SUFFIX: &str = ".exe";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,7 +280,7 @@ impl Reseal {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
     Allow,
     Deny(DeniedVerb),
@@ -237,11 +289,11 @@ pub enum Verdict {
 
 impl Verdict {
     pub fn or(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Deny(_), Self::Deny(_) | Self::Ask(_) | Self::Allow) => self,
-            (Self::Ask(_) | Self::Allow, Self::Deny(_)) => other,
-            (Self::Ask(_), Self::Ask(_) | Self::Allow) => self,
-            (Self::Allow, Self::Ask(_) | Self::Allow) => other,
+        match (&self, &other) {
+            (Self::Deny(_), _) => self,
+            (_, Self::Deny(_)) => other,
+            (Self::Ask(_), _) => self,
+            (Self::Allow, _) => other,
         }
     }
 
@@ -428,7 +480,10 @@ fn reseal_of(words: &[Cow<'_, str>]) -> Option<Reseal> {
             .iter()
             .any(|arg| arg == ADOPT_FLAG)
             .then_some(Reseal::Adopt),
-        ResealSubcommand::Migrate => Some(Reseal::Migrate),
+        ResealSubcommand::Migrate => rest
+            .iter()
+            .all(|arg| arg != DRY_RUN_FLAG)
+            .then_some(Reseal::Migrate),
     }
 }
 
@@ -510,6 +565,34 @@ impl Scan<'_> {
             .is_some_and(|operand| self.targets_entry(operand))
     }
 
+    fn restores_a_revision(&self, args: &[Cow<'_, str>]) -> bool {
+        let Some(separator) = args.iter().position(|arg| arg == REVISION_SEPARATOR) else {
+            return false;
+        };
+        let revision_given = args
+            .iter()
+            .take(separator)
+            .any(|arg| !arg.starts_with('-') && arg != CURRENT_REVISION);
+        revision_given && self.any_target(args.get(separator + 1..).unwrap_or(&[]))
+    }
+
+    fn restores_from_a_source(&self, args: &[Cow<'_, str>]) -> bool {
+        let source = args
+            .iter()
+            .enumerate()
+            .filter_map(|(at, arg)| {
+                if let Some(value) = arg.strip_prefix(SOURCE_OPTION_PREFIX) {
+                    Some(value)
+                } else if SOURCE_OPTIONS.contains(&&**arg) {
+                    args.get(at + 1).map(|value| &**value)
+                } else {
+                    None
+                }
+            })
+            .next_back();
+        source.is_some_and(|revision| revision != CURRENT_REVISION) && self.any_target(args)
+    }
+
     fn deny_if(hit: bool, verb: DeniedVerb) -> Verdict {
         if hit {
             Verdict::Deny(verb)
@@ -524,15 +607,31 @@ impl Scan<'_> {
                 Self::deny_if(self.any_target(args), DeniedVerb::Command(verb))
             }
             Verb::Git => {
-                let Some(subcommand) = args
+                let Some((at, subcommand)) = args
                     .iter()
-                    .find(|arg| !arg.starts_with('-'))
-                    .and_then(|arg| GitSubcommand::parse(arg))
+                    .position(|arg| !arg.starts_with('-'))
+                    .and_then(|at| {
+                        let subcommand = GitSubcommand::parse(args.get(at)?)?;
+                        Some((at, subcommand))
+                    })
                 else {
                     return Verdict::Allow;
                 };
-                Self::deny_if(self.any_target(args), DeniedVerb::Git(subcommand))
+                let hit = match subcommand {
+                    GitSubcommand::Rm | GitSubcommand::Mv => self.any_target(args),
+                    GitSubcommand::Checkout => {
+                        self.restores_a_revision(args.get(at + 1..).unwrap_or(&[]))
+                    }
+                    GitSubcommand::Restore => {
+                        self.restores_from_a_source(args.get(at + 1..).unwrap_or(&[]))
+                    }
+                };
+                Self::deny_if(hit, DeniedVerb::Git(subcommand))
             }
+            Verb::Patch => Self::deny_if(
+                self.any_target(args) || self.backlogs.is_dir(self.cwd),
+                DeniedVerb::Command(verb),
+            ),
             Verb::Cp | Verb::Install | Verb::Ln => {
                 Self::deny_if(self.last_operand_targets(args), DeniedVerb::Command(verb))
             }
@@ -571,7 +670,9 @@ impl Scan<'_> {
             }
             Verb::Cmd => {
                 let Some(flag_at) = args.iter().position(|arg| {
-                    arg.eq_ignore_ascii_case("/c") || arg.eq_ignore_ascii_case("/k")
+                    MSYS_CMD_FLAGS
+                        .iter()
+                        .any(|flag| arg.eq_ignore_ascii_case(flag))
                 }) else {
                     return Verdict::Allow;
                 };

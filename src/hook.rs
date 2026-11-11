@@ -96,8 +96,13 @@ named_enum! {
         Copy = "copy",
         Touch = "touch",
         Update = "update",
-        Upload = "upload",
         Download = "download",
+    }
+}
+
+named_enum! {
+    enum WriteWord {
+        Set = "set",
     }
 }
 
@@ -124,6 +129,11 @@ named_enum! {
         Tree = "tree",
         Inspect = "inspect",
         Analyze = "analyze",
+        Display = "display",
+        Preview = "preview",
+        Upload = "upload",
+        Attach = "attach",
+        Screenshot = "screenshot",
     }
 }
 
@@ -158,6 +168,9 @@ fn names_a_write(tool: &str) -> bool {
     WriteVerb::ALL
         .iter()
         .any(|verb| lowered.contains(verb.as_str()))
+        || lowered
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| WriteWord::parse(word).is_some())
 }
 
 fn starts_with_a_read_verb(word: &str) -> bool {

@@ -112,15 +112,36 @@ fn the_powershell_tool_is_classified_by_the_powershell_tokenizer() {
     let at = |command: &str| probe.decide("PowerShell", json!({"command": command}));
     assert_eq!(
         at("Set-Content backlog/abc123.toml 'x'"),
-        deny_with("PowerShell command")
+        deny_with("Set-Content writes backlog/abc123.toml")
     );
     assert_eq!(
         at(r"Remove-Item -Path backlog\abc123.toml"),
-        deny_with("PowerShell command")
+        deny_with(r"Remove-Item deletes backlog\abc123.toml")
     );
     assert_eq!(
         at("'x' | Out-File -FilePath backlog/abc123.toml"),
-        deny_with("PowerShell command")
+        deny_with("Out-File writes backlog/abc123.toml")
+    );
+    assert_eq!(
+        at("Get-ChildItem backlog | Remove-Item"),
+        deny_with("Remove-Item changes the entries piped into it")
+    );
+    assert_eq!(
+        at("Move-Item backlog/abc123.toml x.txt"),
+        deny_with("Move-Item moves backlog/abc123.toml")
+    );
+    assert_eq!(
+        at("Copy-Item x.txt backlog/abc123.toml"),
+        deny_with("Copy-Item copies onto backlog/abc123.toml")
+    );
+    assert_eq!(at("Copy-Item backlog/abc123.toml x.txt"), Decision::Allow);
+    assert_eq!(
+        at("if (Test-Path backlog/abc123.toml) { 'yes' }"),
+        Decision::Allow
+    );
+    assert_eq!(
+        at("Get-Content backlog/abc123.toml | Set-Content $env:TEMP/copy.toml"),
+        Decision::Allow
     );
     assert_eq!(
         at("node -e \"require('fs').writeFileSync('backlog/abc123.toml','x')\""),
@@ -164,7 +185,8 @@ fn re_sealing_commands_ask_instead_of_deny() {
         assert_eq!(at("backlog edit abc123 --adopt"), ask(ADOPT_REASON));
         assert_eq!(at("just backlog edit abc123 --adopt"), ask(ADOPT_REASON));
         assert_eq!(at("backlog migrate"), ask(MIGRATE_REASON));
-        assert_eq!(at("backlog migrate --dry-run"), ask(MIGRATE_REASON));
+        assert_eq!(at("backlog migrate --dry-run"), Decision::Allow);
+        assert_eq!(at("backlog migrate --dry-run -r"), Decision::Allow);
         assert_eq!(at("backlog edit abc123 --note x"), Decision::Allow);
         assert_eq!(at("backlog list"), Decision::Allow);
     }
@@ -400,6 +422,63 @@ fn any_mcp_server_with_a_write_tool_is_guarded() {
 }
 
 #[test]
+fn viewer_and_uploader_tools_may_name_an_entry_while_write_looking_tools_may_not() {
+    let probe = Probe::new();
+    let entry = format!("{}/backlog/abc123.toml", probe.fixture.repo);
+    for tool in [
+        "mcp__plugin_pdf-viewer_pdf__display_pdf",
+        "mcp__playwright__browser_file_upload",
+        "mcp__plugin_playwright_playwright__browser_file_upload",
+        "mcp__x__view_file",
+        "mcp__x__show_file",
+        "mcp__x__preview_file",
+        "mcp__x__open_file",
+        "mcp__x__upload_file",
+        "mcp__x__attach_file",
+        "mcp__x__inspect_file",
+        "mcp__x__take_screenshot",
+        "mcp__x__view_settings",
+        "mcp__x__reset_view",
+    ] {
+        for input in [
+            json!({"path": entry.as_str()}),
+            json!({"paths": [entry.as_str()]}),
+            json!({"file_path": entry.as_str()}),
+        ] {
+            assert_eq!(probe.decide(tool, input), Decision::Allow, "{tool}");
+        }
+    }
+    for tool in [
+        "mcp__x__save_file",
+        "mcp__x__write_file",
+        "mcp__x__edit_file",
+        "mcp__x__replace_text",
+        "mcp__x__delete_file",
+        "mcp__x__remove_file",
+        "mcp__x__move_file",
+        "mcp__x__create_file",
+        "mcp__x__append_file",
+        "mcp__x__patch_file",
+        "mcp__x__insert_text",
+        "mcp__x__update_file",
+        "mcp__x__set_file",
+        "mcp__x__set_preview",
+        "mcp__x__frobnicate",
+    ] {
+        assert_eq!(
+            probe.decide(tool, json!({"path": entry.as_str()})),
+            deny_plain(),
+            "{tool}"
+        );
+        assert_eq!(
+            probe.decide(tool, json!({"paths": [entry.as_str()]})),
+            deny_plain(),
+            "{tool}"
+        );
+    }
+}
+
+#[test]
 fn a_command_field_on_any_tool_goes_through_the_classifier() {
     let probe = Probe::new();
     let at = |tool: &str, command: &str| probe.decide(tool, json!({"command": command}));
@@ -415,14 +494,14 @@ fn a_command_field_on_any_tool_goes_through_the_classifier() {
             "mcp__Desktop_Commander__start_process",
             "Set-Content backlog/abc123.toml x"
         ),
-        deny_with("PowerShell command")
+        deny_with("Set-Content writes backlog/abc123.toml")
     );
     assert_eq!(
         at(
             "mcp__Windows-MCP__PowerShell",
             "Remove-Item backlog/abc123.toml"
         ),
-        deny_with("PowerShell command")
+        deny_with("Remove-Item deletes backlog/abc123.toml")
     );
     assert_eq!(
         at("mcp__Desktop_Commander__start_process", "git status"),
@@ -538,7 +617,7 @@ fn the_backlog_is_found_from_a_subdirectory_session() {
                 "PowerShell",
                 json!({"command": r"Remove-Item ..\..\backlog\abc123.toml"})
             ),
-            deny_with("PowerShell command")
+            deny_with(r"Remove-Item deletes ..\..\backlog\abc123.toml")
         );
     }
 }
@@ -575,7 +654,7 @@ fn a_session_in_the_parent_of_several_repositories_guards_every_backlog() {
             "PowerShell",
             json!({"command": r"Set-Content other\backlog\abc123.toml x"})
         ),
-        deny_with("PowerShell command")
+        deny_with(r"Set-Content writes other\backlog\abc123.toml")
     );
     assert_eq!(
         decide(
@@ -1618,7 +1697,7 @@ fn the_binary_denies_through_the_real_entry_point_from_a_subdirectory() {
         json!({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
-            "permissionDecisionReason": format!("{DENY_REASON}. Blocked: `PowerShell command` on an entry file."),
+            "permissionDecisionReason": format!("{DENY_REASON}. Blocked: `Set-Content writes ../backlog/abc123.toml` on an entry file."),
         }})
     );
 }
