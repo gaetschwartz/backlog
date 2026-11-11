@@ -11,7 +11,7 @@ use crate::ops::scope_outcome;
 use crate::pathspec::PathBase;
 use crate::refs::{pin_ref, pinned_commits, reject_legacy_refs, tracked_version};
 use crate::repo::Repo;
-use crate::resolve::check_new_location;
+use crate::resolve::map_to_head;
 use crate::schema::Entry;
 use crate::scope::Scope;
 use crate::store::{
@@ -32,6 +32,7 @@ pub struct Changes {
 pub struct Edited {
     pub entry: Entry,
     pub rewritten: Vec<Location>,
+    pub notes: Vec<String>,
     pub warnings: Vec<String>,
 }
 
@@ -63,6 +64,7 @@ async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Edited,
         return Err(Error::NothingToEdit);
     }
     let mut rewritten = Vec::new();
+    let mut notes = Vec::new();
     let mut locations: Option<Vec<Location>> = None;
     if let Some(specs) = &changes.locations {
         if specs.is_empty() {
@@ -75,17 +77,12 @@ async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Edited,
             .resolve(&repo.git, specs)
             .await?
             .map_err(|problems| Error::CannotEdit { problems })?;
-        let mut location_problems = Vec::new();
-        for location in &resolved.locations {
-            location_problems.extend(check_new_location(&repo.git, location).await?);
-        }
-        if !location_problems.is_empty() {
-            return Err(Error::CannotEdit {
-                problems: location_problems,
-            });
-        }
+        let mapped = map_to_head(&repo.git, &resolved.locations)
+            .await?
+            .map_err(|problems| Error::CannotEdit { problems })?;
         rewritten = resolved.rewritten;
-        locations = Some(resolved.locations);
+        notes = mapped.notes;
+        locations = Some(mapped.locations);
     }
     let head = if locations.is_some() {
         Some(repo.git.head_sha().await?)
@@ -149,6 +146,7 @@ async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Edited,
     Ok(Edited {
         entry: sealed,
         rewritten,
+        notes,
         warnings,
     })
 }

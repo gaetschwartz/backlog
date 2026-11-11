@@ -9,6 +9,8 @@ const BACKSLASH: char = '\\';
 const NOT_FOUND_HINT: &str =
     "paths are relative to the repository root, or to the current directory";
 
+const UNCOMMITTED_FILE: &str = "is not committed yet; commit it first (a defect in code you are writing now is fixed, not recorded)";
+
 /// Rewrites a path to its stored shape: forward slashes, no `.` segments, `..` folded in.
 pub fn lexical(path: &str) -> String {
     let slashed = path.replace(BACKSLASH, "/");
@@ -149,6 +151,9 @@ impl PathBase {
                 return Ok(Ok(candidate.clone()));
             }
         }
+        if uncommitted_path(git, &candidates).await? {
+            return Ok(Err(format!("{path} {UNCOMMITTED_FILE}")));
+        }
         let mut message = format!("{path}: not found at HEAD ({NOT_FOUND_HINT})");
         if let Some(near) = case_variant(git, &candidates).await? {
             message.push_str(&format!("; did you mean {near}?"));
@@ -195,6 +200,26 @@ impl PathBase {
             Ok(Err(problems))
         }
     }
+}
+
+async fn uncommitted_path(git: &Git, candidates: &[String]) -> Result<bool, Error> {
+    if candidates.is_empty() {
+        return Ok(false);
+    }
+    let listing = git
+        .out(&[
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ])
+        .await?;
+    Ok(listing.split('\0').any(|known| {
+        candidates
+            .iter()
+            .any(|candidate| known == candidate.trim_end_matches('/'))
+    }))
 }
 
 async fn case_variant(git: &Git, candidates: &[String]) -> Result<Option<String>, Error> {

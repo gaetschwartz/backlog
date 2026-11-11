@@ -1,6 +1,6 @@
 mod blame;
 mod changes;
-mod hunk;
+pub(crate) mod hunk;
 mod range;
 
 use std::collections::HashMap;

@@ -5,6 +5,7 @@ use jiff::Timestamp;
 
 use crate::config::Config;
 use crate::deps::dependents_of;
+use crate::duplicates::{find_duplicate, overlap_notes};
 use crate::entry::{CommitSha, EntryId, Location};
 use crate::error::Error;
 use crate::ids;
@@ -12,8 +13,8 @@ use crate::lock::with_entry_lock;
 use crate::pathspec::PathBase;
 use crate::refs::{pin_ref, pinned_ids, reject_legacy_refs, unpin_unheld};
 use crate::repo::Repo;
-use crate::resolve::check_new_location;
-use crate::schema::{Entry, LATEST};
+use crate::resolve::map_to_head;
+use crate::schema::{Entry, LATEST, peek_schema};
 use crate::scope::Scope;
 use crate::store::{entry_ids_on_disk, entry_path, new_id, parse_entry, read_all, write_entry};
 use crate::vocab::{OutOfScope, normalize_tags};
@@ -26,11 +27,13 @@ pub struct NewEntry<'a> {
     pub locations: &'a [String],
     pub cwd: &'a Utf8Path,
     pub infer: bool,
+    pub allow_duplicate: bool,
 }
 
 pub struct Created {
     pub id: EntryId,
     pub rewritten: Vec<Location>,
+    pub notes: Vec<String>,
     pub tags: Vec<String>,
     pub inferred: Vec<String>,
     pub warnings: Vec<String>,
@@ -85,7 +88,21 @@ pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<Created, Er
         .resolve(&repo.git, new.locations)
         .await?
         .map_err(|problems| Error::CannotCreate { problems })?;
-    let parsed = resolved.locations;
+    let mapped = map_to_head(&repo.git, &resolved.locations)
+        .await?
+        .map_err(|problems| Error::CannotCreate { problems })?;
+    let parsed = mapped.locations;
+    let existing = read_all(&repo.dir).await?;
+    if !new.allow_duplicate
+        && let Some(same) = find_duplicate(&existing, new.note, &parsed)
+    {
+        return Err(Error::AlreadyRecorded {
+            id: same.id.to_string(),
+            priority: same.priority,
+        });
+    }
+    let mut notes = mapped.notes;
+    notes.extend(overlap_notes(&existing, &parsed));
     let explicit = normalize_tags(new.tags).map_err(|problems| Error::CannotCreate { problems })?;
     let scope = Scope::new(&config);
     let inferred: Vec<String> = if new.infer {
@@ -103,7 +120,6 @@ pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<Created, Er
     if tags.len() < config.tags_required {
         return Err(missing_tags(&config, tags.len()));
     }
-    let existing = read_all(&repo.dir).await?;
     let ids: Vec<EntryId> = existing.iter().map(|e| e.id.clone()).collect();
     let mut taken: HashSet<String> = entry_ids_on_disk(&repo.dir).into_iter().collect();
     taken.extend(pinned_ids(&repo.git.pin_refs().await?));
@@ -127,9 +143,6 @@ pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<Created, Er
     let mut problems = entry.validate(&options);
     let (denied, warnings) = scope_outcome(&scope, &tags, &parsed);
     problems.extend(denied);
-    for location in &parsed {
-        problems.extend(check_new_location(&repo.git, location).await?);
-    }
     if !problems.is_empty() {
         return Err(Error::CannotCreate { problems });
     }
@@ -149,6 +162,7 @@ pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<Created, Er
     Ok(Created {
         id,
         rewritten: resolved.rewritten,
+        notes,
         tags,
         inferred,
         warnings,
@@ -159,28 +173,64 @@ pub struct Removed {
     pub id: String,
     pub kept: Vec<String>,
     pub dependents: Vec<String>,
+    pub unparseable: bool,
 }
 
-async fn verify_removable(repo: &Repo, id: &str) -> Result<(), Error> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Condition {
+    Usable,
+    Unparseable,
+}
+
+async fn inspect(repo: &Repo, id: &str) -> Result<Condition, Error> {
     let path = entry_path(&repo.dir, id)?;
-    if !path.exists() {
-        return Err(Error::UnknownId { id: id.to_owned() });
+    let metadata = match tokio::fs::symlink_metadata(&path).await {
+        Ok(metadata) => metadata,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Error::UnknownId { id: id.to_owned() });
+        }
+        Err(source) => return Err(Error::Io { path, source }),
+    };
+    if metadata.is_dir() {
+        return Err(Error::usage(format!(
+            "{path} is a directory, not an entry file"
+        )));
     }
-    let usable = tokio::fs::read_to_string(&path)
+    let Some(text) = tokio::fs::read(&path)
         .await
         .ok()
-        .is_some_and(|text| parse_entry(&text).is_ok());
-    if usable {
-        Ok(())
-    } else {
-        Err(Error::NotAnEntryFile { id: id.to_owned() })
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+    else {
+        return Ok(Condition::Unparseable);
+    };
+    if parse_entry(&text).is_ok() {
+        return Ok(Condition::Usable);
+    }
+    match peek_schema(&text) {
+        Ok(found) if found > LATEST => Err(Error::UnsupportedEntries {
+            count: 1,
+            files: format!("{id}.toml"),
+        }),
+        Ok(_) | Err(_) => Ok(Condition::Unparseable),
     }
 }
 
-pub async fn remove_entries(repo: &Repo, inputs: &[String]) -> Result<Vec<Removed>, Error> {
+async fn verify_removable(repo: &Repo, id: &str, force: bool) -> Result<Condition, Error> {
+    match inspect(repo, id).await? {
+        Condition::Usable => Ok(Condition::Usable),
+        Condition::Unparseable if force => Ok(Condition::Unparseable),
+        Condition::Unparseable => Err(Error::NotAnEntryFile { id: id.to_owned() }),
+    }
+}
+
+pub async fn remove_entries(
+    repo: &Repo,
+    inputs: &[String],
+    force: bool,
+) -> Result<Vec<Removed>, Error> {
     let ids = ids::resolve_all(&repo.dir, inputs)?;
     for id in &ids {
-        verify_removable(repo, id).await?;
+        verify_removable(repo, id, force).await?;
     }
     reject_legacy_refs(repo).await?;
     let entries = read_all(&repo.dir).await?;
@@ -191,20 +241,21 @@ pub async fn remove_entries(repo: &Repo, inputs: &[String]) -> Result<Vec<Remove
             .iter()
             .map(ToString::to_string)
             .collect();
-        let kept = with_entry_lock(repo, id, async {
-            verify_removable(repo, id).await?;
+        let (kept, condition) = with_entry_lock(repo, id, async {
+            let condition = verify_removable(repo, id, force).await?;
             let kept = unpin_unheld(repo, id).await?;
             let path = entry_path(&repo.dir, id)?;
             tokio::fs::remove_file(&path)
                 .await
                 .map_err(|source| Error::Io { path, source })?;
-            Ok(kept)
+            Ok((kept, condition))
         })
         .await?;
         removed.push(Removed {
             id: id.clone(),
             kept,
             dependents,
+            unparseable: condition == Condition::Unparseable,
         });
     }
     Ok(removed)

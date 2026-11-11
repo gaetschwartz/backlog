@@ -363,6 +363,7 @@ fn absolute_and_cwd_relative_paths_are_accepted() {
     );
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(stderr(&out), "location: src/a.rs:2\n");
+    let first = stdout(&out).trim().to_owned();
     let out = run(
         &dir.path().join("src/sub"),
         &[
@@ -379,7 +380,9 @@ fn absolute_and_cwd_relative_paths_are_accepted() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(
         stderr(&out),
-        "location: src/sub/m.rs:1\nlocation: src/a.rs\n"
+        format!(
+            "location: src/sub/m.rs:1\nlocation: src/a.rs\nnote: open entries already cite src/a.rs:2: {first} (P2) n\n"
+        )
     );
 }
 

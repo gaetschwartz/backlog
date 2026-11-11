@@ -6,6 +6,7 @@ use crate::ops::whole_second_now;
 use crate::repo::Repo;
 use crate::schema::{Entry, Resolution};
 use crate::store::{find_entry, write_entry};
+use crate::vocab::normalize_tags;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Transition {
@@ -65,6 +66,43 @@ async fn reopen_locked(repo: &Repo, id: &str) -> Result<Transition, Error> {
     refuse_invalid(repo, &entry).await?;
     write_entry(&repo.dir, &entry).await?;
     Ok(Transition::Applied)
+}
+
+async fn retag_locked(repo: &Repo, id: &str, old: &str, new: &str) -> Result<Transition, Error> {
+    let mut entry = load_sealed(repo, id).await?;
+    if !entry.tags.iter().any(|tag| tag == old) {
+        return Ok(Transition::Unchanged);
+    }
+    let renamed: Vec<String> = entry
+        .tags
+        .iter()
+        .map(|tag| {
+            if tag == old {
+                new.to_owned()
+            } else {
+                tag.clone()
+            }
+        })
+        .collect();
+    entry.tags = normalize_tags(&renamed).map_err(|problems| Error::CannotReseal {
+        id: id.to_owned(),
+        problems,
+    })?;
+    refuse_invalid(repo, &entry).await?;
+    write_entry(&repo.dir, &entry).await?;
+    Ok(Transition::Applied)
+}
+
+pub async fn retag_entries(repo: &Repo, ids: &[String], old: &str, new: &str) -> Vec<Outcome> {
+    let mut outcomes = Vec::with_capacity(ids.len());
+    for id in ids {
+        let result = with_entry_lock(repo, id, retag_locked(repo, id, old, new)).await;
+        outcomes.push(Outcome {
+            id: id.clone(),
+            result,
+        });
+    }
+    outcomes
 }
 
 pub async fn resolve_entries(repo: &Repo, inputs: &[String], note: Option<&str>) -> Vec<Outcome> {

@@ -59,6 +59,8 @@ pub enum Error {
     },
     #[oopsie("cannot write the config")]
     ConfigWrite { source: toml::ser::Error },
+    #[oopsie("cannot rewrite the config")]
+    ConfigRewrite { source: toml_edit::TomlError },
     #[oopsie("invalid {label}")]
     ConfigInvalid {
         label: String,
@@ -86,6 +88,8 @@ pub enum Error {
     EntryParse { id: String, source: toml::de::Error },
     #[oopsie("cannot write the entry")]
     EntryWrite { source: toml::ser::Error },
+    #[oopsie("already recorded as {id} (P{priority}); nothing created")]
+    AlreadyRecorded { id: String, priority: i64 },
     #[oopsie("entry {id} already exists")]
     AlreadyExists { id: String },
     #[oopsie("entry {id} is locked by process {holder}")]
@@ -161,7 +165,14 @@ impl Error {
         match self {
             Self::NotARepository { stderr, .. } => non_empty_trimmed(stderr),
             Self::InvalidId { .. } => vec![ID_HINT.to_owned()],
-            Self::NotUsable { .. } | Self::NotAnEntryFile { .. } => vec![CHECK_HINT.to_owned()],
+            Self::NotUsable { .. } => vec![CHECK_HINT.to_owned()],
+            Self::NotAnEntryFile { id } => vec![
+                CHECK_HINT.to_owned(),
+                format!("use backlog rm --force {id} to delete it"),
+            ],
+            Self::AlreadyRecorded { .. } => {
+                vec!["pass --allow-duplicate to create it anyway".to_owned()]
+            }
             Self::MissingDirectory { .. } => vec![format!(
                 "create it, or point {} at it",
                 crate::dir::ENV_PATH
@@ -208,6 +219,7 @@ impl Error {
             | Self::EntryParse { .. }
             | Self::EntryWrite { .. }
             | Self::ConfigWrite { .. }
+            | Self::ConfigRewrite { .. }
             | Self::AlreadyExists { .. }
             | Self::InvalidTime { .. }
             | Self::InvalidRegex { .. }

@@ -189,6 +189,9 @@ pub struct CreateArgs {
     pub priority: Option<i64>,
     #[arg(long)]
     pub blocked_by: Option<String>,
+    /// Create the entry even when an open one has the same note and locations
+    #[arg(long)]
+    pub allow_duplicate: bool,
 }
 
 #[derive(Args)]
@@ -217,6 +220,20 @@ pub struct TagsArgs {
     /// Print JSON
     #[arg(short = 'r', long)]
     pub raw: bool,
+    #[command(subcommand)]
+    pub action: Option<TagsAction>,
+}
+
+#[derive(Subcommand)]
+pub enum TagsAction {
+    /// Rename a tag in the vocabulary and on every entry that carries it
+    Rename(RenameTagArgs),
+}
+
+#[derive(Args)]
+pub struct RenameTagArgs {
+    pub old: String,
+    pub new: String,
 }
 
 #[derive(Args)]
@@ -235,6 +252,9 @@ pub struct IdsArgs {
 #[derive(Args)]
 pub struct RmArgs {
     pub ids: Vec<String>,
+    /// Also delete an entry file that does not parse
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Args)]
@@ -542,11 +562,15 @@ async fn run_create(dir: &Utf8Path, args: &CreateArgs) -> Result<ExitCode, Error
             note: &args.note,
             locations: &args.locations,
             cwd: &cwd,
+            allow_duplicate: args.allow_duplicate,
         },
     )
     .await?;
     for location in &created.rewritten {
         eprintln!("location: {}", location.display());
+    }
+    for note in &created.notes {
+        eprintln!("{note}");
     }
     for warning in &created.warnings {
         eprintln!("warning: {warning}");
@@ -567,8 +591,12 @@ async fn run_rm(dir: &Utf8Path, args: &RmArgs) -> Result<ExitCode, Error> {
         return Err(Error::usage("at least one id is required"));
     }
     let repo = open_repo(dir).await?;
-    for removed in remove_entries(&repo, &args.ids).await? {
-        println!("removed {}", removed.id);
+    for removed in remove_entries(&repo, &args.ids, args.force).await? {
+        if removed.unparseable {
+            println!("removed {} (unparseable)", removed.id);
+        } else {
+            println!("removed {}", removed.id);
+        }
         if !removed.dependents.is_empty() {
             eprintln!(
                 "warning: {} still lists {} in blocked_by; `backlog check` will report the dangling blocker until they are edited",
@@ -631,7 +659,37 @@ async fn run_reopen(dir: &Utf8Path, args: &IdsArgs) -> Result<ExitCode, Error> {
     Ok(report_outcomes(&outcomes, "reopened", "open"))
 }
 
+async fn run_tag_rename(dir: &Utf8Path, args: &RenameTagArgs) -> Result<ExitCode, Error> {
+    let repo = open_repo(dir).await?;
+    let renamed = crate::tags::rename_tag(&repo, &args.old, &args.new).await?;
+    if renamed.vocabulary {
+        println!(
+            "renamed {} to {} in the vocabulary",
+            renamed.old, renamed.new
+        );
+    }
+    let mut failed = false;
+    for outcome in &renamed.outcomes {
+        match &outcome.result {
+            Ok(Transition::Applied) => println!("retagged {}", outcome.id),
+            Ok(Transition::Unchanged) => println!("{} does not carry the tag", outcome.id),
+            Err(error) => {
+                failed = true;
+                crate::report::print(error);
+            }
+        }
+    }
+    Ok(if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
 async fn run_tags(dir: &Utf8Path, args: &TagsArgs) -> Result<ExitCode, Error> {
+    if let Some(TagsAction::Rename(rename)) = &args.action {
+        return run_tag_rename(dir, rename).await;
+    }
     let config = Config::load(dir).await?;
     if !args.of.is_empty() {
         let root = optional_root(dir).await?;
@@ -706,6 +764,9 @@ async fn run_edit(dir: &Utf8Path, args: &EditArgs) -> Result<ExitCode, Error> {
     let edited = edit_entry(&repo, &args.id, &changes).await?;
     for location in &edited.rewritten {
         eprintln!("location: {}", location.display());
+    }
+    for note in &edited.notes {
+        eprintln!("{note}");
     }
     for warning in &edited.warnings {
         eprintln!("warning: {warning}");
