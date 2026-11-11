@@ -6,11 +6,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::conc::{GIT_CONCURRENCY, map_concurrent};
 use crate::config::Config;
+use crate::conflict;
 use crate::deps::find_cycles;
 use crate::dir::{CONFIG_FILE, ENTRY_EXTENSION};
 use crate::entry::{EntryId, entry_ref, id_ref};
 use crate::error::{Error, MIGRATE_HINT};
 use crate::git::PinRef;
+use crate::init::Feature;
+use crate::init::git_hook;
 use crate::init::refresh::{self, FileStatus};
 use crate::refs::{legacy_refs, pinned_ids, pins_held_elsewhere};
 use crate::repo::Repo;
@@ -252,13 +255,70 @@ pub async fn check_backlog(dir: &Utf8Path, staged: bool) -> Vec<Finding> {
     } else {
         worktree_sources(&repo).await
     };
-    let sources = match sources {
+    let mut sources = match sources {
         Ok(sources) => sources,
         Err(error) => return vec![Finding::new(Level::Error, "config", full_text(&error))],
     };
+    if let Err(error) = apply_conflicts(&repo, &mut sources).await {
+        return vec![Finding::new(Level::Error, "git", full_text(&error))];
+    }
+    let hook = match missing_hook_finding(&repo, &sources.config).await {
+        Ok(hook) => hook,
+        Err(error) => Some(Finding::new(
+            Level::Error,
+            Feature::GitHook.label(),
+            full_text(&error),
+        )),
+    };
     match gather(&repo, sources, staged).await {
-        Ok(findings) => findings,
+        Ok(mut findings) => {
+            findings.extend(hook);
+            findings.sort();
+            findings
+        }
         Err(error) => vec![Finding::new(Level::Error, "git", full_text(&error))],
+    }
+}
+
+async fn apply_conflicts(repo: &Repo, sources: &mut Sources) -> Result<(), Error> {
+    let marked: Vec<String> = sources
+        .files
+        .iter()
+        .filter(|file| file.conflicted)
+        .map(|file| stem_of(&file.file).to_owned())
+        .collect();
+    for found in conflict::detect(repo, &marked).await? {
+        sources.files.retain(|file| stem_of(&file.file) != found.id);
+        sources.files.push(FileEntry::conflicted(
+            format!("{}.{ENTRY_EXTENSION}", found.id),
+            found.detail(),
+        ));
+    }
+    Ok(())
+}
+
+fn ci_environment() -> bool {
+    std::env::var("CI").is_ok_and(|value| !value.is_empty())
+}
+
+async fn missing_hook_finding(repo: &Repo, config: &Config) -> Result<Option<Finding>, Error> {
+    if !config
+        .install
+        .as_ref()
+        .is_some_and(|install| install.git_hook)
+        || ci_environment()
+    {
+        return Ok(None);
+    }
+    let hook = git_hook::hook_path(&crate::init::hooks_dir(repo.root()).await?);
+    match hook.symlink_metadata() {
+        Ok(_) => Ok(None),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(Some(Finding::new(
+            Level::Warning,
+            Feature::GitHook.label(),
+            "not installed in this clone; run backlog migrate",
+        ))),
+        Err(source) => Err(Error::Io { path: hook, source }),
     }
 }
 

@@ -2,12 +2,14 @@ use serde::Serialize;
 
 use crate::entry::{EntryId, Location, entry_ref};
 use crate::error::Error;
-use crate::query::{date_time_part, priority_label, tags_label};
+use crate::query::{date_time_part, entry_json, priority_label, tags_label};
 use crate::repo::Repo;
 use crate::schema::Entry;
+use crate::store::parse_entry;
 
 pub const DEFAULT_CONTEXT: usize = 3;
 const SHORT_SHA: usize = 8;
+const SEAL_WARNING: &str = "WARNING: this file was changed outside backlog (seal mismatch); the content below is unverified";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -57,6 +59,7 @@ pub struct Expanded {
     pub reference: ResolvedRef,
     pub locations: Vec<ExpandedLocation>,
     pub blocks: Vec<EntryId>,
+    pub resolved_in_commit: Option<String>,
 }
 
 fn short(sha: &str) -> &str {
@@ -186,6 +189,31 @@ async fn expand_location(
     Ok(expanded)
 }
 
+async fn resolved_in_commit(repo: &Repo, entry: &Entry) -> Result<Option<String>, Error> {
+    let Some(resolution) = &entry.resolution else {
+        return Ok(None);
+    };
+    let rel = repo.entry_rel(entry.id.as_str());
+    let history = repo.git.out(&["log", "--format=%H", "--", &rel]).await?;
+    let mut introduced = None;
+    for sha in history.lines() {
+        let spec = format!("{sha}:{rel}");
+        if repo.git.object_type(&spec).await?.is_none() {
+            break;
+        }
+        let text = repo.git.blob_at(&spec).await?;
+        let same_resolution = parse_entry(&text)
+            .ok()
+            .and_then(|version| version.resolution)
+            .is_some_and(|found| found.resolved == resolution.resolved);
+        if !same_resolution {
+            break;
+        }
+        introduced = Some(sha.to_owned());
+    }
+    Ok(introduced)
+}
+
 pub async fn expand_entry(
     repo: &Repo,
     entry: Entry,
@@ -205,18 +233,19 @@ pub async fn expand_entry(
     for location in &entry.locations {
         locations.push(expand_location(repo, &reference, location, before, after).await?);
     }
+    let resolved_in_commit = resolved_in_commit(repo, &entry).await?;
     Ok(Expanded {
         entry,
         reference,
         locations,
         blocks,
+        resolved_in_commit,
     })
 }
 
 impl Expanded {
     pub fn to_json(&self) -> Result<serde_json::Value, Error> {
-        let mut value =
-            serde_json::to_value(&self.entry).map_err(|source| Error::Json { source })?;
+        let mut value = entry_json(&self.entry)?;
         let locations =
             serde_json::to_value(&self.locations).map_err(|source| Error::Json { source })?;
         let reference =
@@ -227,6 +256,11 @@ impl Expanded {
             object.insert(
                 "blocks".to_owned(),
                 serde_json::to_value(&self.blocks).map_err(|source| Error::Json { source })?,
+            );
+            object.insert(
+                "resolved_in_commit".to_owned(),
+                serde_json::to_value(&self.resolved_in_commit)
+                    .map_err(|source| Error::Json { source })?,
             );
         }
         Ok(value)
@@ -243,16 +277,18 @@ impl Expanded {
                 self.reference.behind.unwrap_or(0)
             ),
         };
-        let mut lines: Vec<String> = vec![
-            format!(
-                "{}  {}  {}  {}",
-                entry.id,
-                priority_label(entry.priority),
-                tags_label(&entry.tags),
-                date_time_part(entry.added)
-            ),
-            format!("ref: {provenance}"),
-        ];
+        let mut lines: Vec<String> = Vec::new();
+        if !entry.seal_valid() {
+            lines.push(SEAL_WARNING.to_owned());
+        }
+        lines.push(format!(
+            "{}  {}  {}  {}",
+            entry.id,
+            priority_label(entry.priority),
+            tags_label(&entry.tags),
+            date_time_part(entry.added)
+        ));
+        lines.push(format!("ref: {provenance}"));
         if let Some(notice) = &self.reference.notice {
             lines.push(format!("NOTICE: {notice}"));
         }
@@ -263,11 +299,11 @@ impl Expanded {
             lines.push(format!("blocks: {}", join_ids(&self.blocks)));
         }
         if let Some(resolution) = &entry.resolution {
-            lines.push(format!(
-                "resolved: {} at {}",
-                date_time_part(resolution.resolved),
-                resolution.resolved_at_commit.short()
-            ));
+            let when = date_time_part(resolution.resolved);
+            lines.push(match &self.resolved_in_commit {
+                Some(sha) => format!("resolved: {when} in {}", short(sha)),
+                None => format!("resolved: {when} (not committed yet)"),
+            });
             if let Some(note) = &resolution.note {
                 lines.push(format!("resolution: {note}"));
             }

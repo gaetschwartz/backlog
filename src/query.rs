@@ -12,6 +12,7 @@ use crate::scope::PathMatcher;
 
 const NOTE_WIDTH: usize = 100;
 const NO_LOCATION: &str = "(no location)";
+const SEAL_MISMATCH_TAG: &str = " [SEAL MISMATCH]";
 const ELLIPSIS: &str = "\u{2026}";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -414,6 +415,27 @@ pub fn tags_label(tags: &[String]) -> String {
     }
 }
 
+pub fn seal_failures(entries: &[Entry]) -> usize {
+    entries.iter().filter(|entry| !entry.seal_valid()).count()
+}
+
+pub fn report_seal_failures(count: usize) {
+    if count > 0 {
+        eprintln!("{count} entries fail their seal; run backlog check");
+    }
+}
+
+pub fn entry_json(entry: &Entry) -> Result<serde_json::Value, Error> {
+    let mut value = serde_json::to_value(entry).map_err(|source| Error::Json { source })?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "seal_ok".to_owned(),
+            serde_json::Value::Bool(entry.seal_valid()),
+        );
+    }
+    Ok(value)
+}
+
 pub fn render_list(entries: &[Entry]) -> String {
     let mut blocks = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -426,14 +448,20 @@ pub fn render_list(entries: &[Entry]) -> String {
         let state = entry.resolution.as_ref().map_or_else(String::new, |r| {
             format!("  [resolved {}]", date_part(r.resolved))
         });
+        let seal = if entry.seal_valid() {
+            ""
+        } else {
+            SEAL_MISMATCH_TAG
+        };
         blocks.push(format!(
-            "{}  {}  {}  {}  {}{}\n    {}",
+            "{}  {}  {}  {}  {}{}{}\n    {}",
             entry.id,
             priority_label(entry.priority),
             tags_label(&entry.tags),
             date,
             place,
             state,
+            seal,
             one_line(&entry.note)
         ));
     }

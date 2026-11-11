@@ -412,7 +412,6 @@ fn show_prints_the_resolution() {
     let dir = repo();
     let id = create(dir.path(), "first", &[]);
     ok(dir.path(), &["resolve", &id, "--note", "fixed in abc"]);
-    let head = git(dir.path(), &["rev-parse", "HEAD"]);
     let shown = ok(dir.path(), &["show", &id]);
     let at: Vec<&str> = shown
         .lines()
@@ -420,8 +419,8 @@ fn show_prints_the_resolution() {
         .collect();
     assert_eq!(at.len(), 1);
     assert_eq!(
-        at[0].rsplit_once(" at ").map(|(_, sha)| sha),
-        Some(&head[..8])
+        at[0].rsplit_once(" (").map(|(_, tail)| tail),
+        Some("not committed yet)")
     );
     assert_eq!(
         shown

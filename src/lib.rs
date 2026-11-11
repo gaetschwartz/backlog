@@ -3,6 +3,7 @@ pub mod check;
 pub mod cli;
 pub mod conc;
 pub mod config;
+pub mod conflict;
 pub mod deps;
 pub mod dir;
 pub mod edit;

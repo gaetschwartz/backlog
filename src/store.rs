@@ -93,6 +93,7 @@ pub struct FileEntry {
     pub outcome: Result<Entry, String>,
     pub schema: Option<u32>,
     pub newer_schema: bool,
+    pub conflicted: bool,
 }
 
 impl FileEntry {
@@ -102,19 +103,37 @@ impl FileEntry {
             .ok()
             .and_then(|text| schema::peek_schema(text).ok())
             .is_some_and(|found| found > schema::LATEST);
+        if text
+            .as_ref()
+            .is_ok_and(|text| crate::conflict::has_markers(text))
+        {
+            return Self::conflicted(file, crate::conflict::MARKERS_MESSAGE.to_owned());
+        }
         match text.and_then(|text| schema::parse(&text)) {
             Ok(parsed) => Self {
                 file,
                 outcome: Ok(parsed.entry),
                 schema: Some(parsed.schema),
                 newer_schema,
+                conflicted: false,
             },
             Err(message) => Self {
                 file,
                 outcome: Err(message),
                 schema: None,
                 newer_schema,
+                conflicted: false,
             },
+        }
+    }
+
+    pub fn conflicted(file: String, message: String) -> Self {
+        Self {
+            file,
+            outcome: Err(message),
+            schema: None,
+            newer_schema: false,
+            conflicted: true,
         }
     }
 }
@@ -151,15 +170,25 @@ pub async fn read_files(dir: &Utf8Path) -> Vec<FileEntry> {
         .collect()
 }
 
-pub async fn read_all(dir: &Utf8Path) -> Result<Vec<Entry>, Error> {
+pub struct Entries {
+    pub usable: Vec<Entry>,
+    pub conflicted: Vec<String>,
+}
+
+pub async fn read_entries(dir: &Utf8Path) -> Result<Entries, Error> {
     let files = read_files(dir).await;
-    let mut entries = Vec::with_capacity(files.len());
+    let mut usable = Vec::with_capacity(files.len());
+    let mut conflicted: Vec<String> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
     let mut newer = false;
     for file in files {
         newer |= file.newer_schema;
+        if file.conflicted {
+            conflicted.push(stem_of(&file.file).to_owned());
+            continue;
+        }
         match file.outcome {
-            Ok(entry) => entries.push(entry),
+            Ok(entry) => usable.push(entry),
             Err(_) => skipped.push(file.file),
         }
     }
@@ -178,7 +207,13 @@ pub async fn read_all(dir: &Utf8Path) -> Result<Vec<Entry>, Error> {
             skipped.join(", ")
         );
     }
-    Ok(entries)
+    Ok(Entries { usable, conflicted })
+}
+
+pub async fn read_all(dir: &Utf8Path) -> Result<Vec<Entry>, Error> {
+    let read = read_entries(dir).await?;
+    crate::conflict::report_skipped(&read.conflicted);
+    Ok(read.usable)
 }
 
 pub async fn find_entry(dir: &Utf8Path, id: &str) -> Result<Entry, Error> {

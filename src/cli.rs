@@ -5,6 +5,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::check::{Finding, Level, check_backlog};
 use crate::config::Config;
+use crate::conflict::{self, Refusal};
 use crate::deps::blocks;
 use crate::dir::{self, ENV_PATH};
 use crate::edit::{Changes, adopt_entry, edit_entry};
@@ -17,14 +18,15 @@ use crate::locate::locate_entry;
 use crate::ops::{NewEntry, create_entry, remove_entries};
 use crate::pathspec::PathBase;
 use crate::query::{
-    Needle, Query, Readiness, StatusScope, parse_csv, parse_priorities, parse_sort, render_list,
-    resolve_time,
+    Needle, Query, Readiness, StatusScope, entry_json, parse_csv, parse_priorities, parse_sort,
+    render_list, report_seal_failures, resolve_time, seal_failures,
 };
 use crate::refs::{RepairStatus, orphan_pin_refs, reject_legacy_refs, repair_refs};
 use crate::repo::Repo;
+use crate::schema::Entry;
 use crate::scope::{PathMatcher, Scope};
 use crate::show::{DEFAULT_CONTEXT, expand_entry};
-use crate::store::{find_entry, read_all};
+use crate::store::{entry_ids_on_disk, find_entry, read_all, read_entries};
 
 #[derive(Parser)]
 #[command(
@@ -397,13 +399,36 @@ async fn run_query(
         PathBase::default()
     };
     let query = build_query(filters, search, &base)?;
-    let entries = read_all(dir).await?;
-    let found = query.run(entries);
+    let read = read_entries(dir).await?;
+    let mut conflicted = read.conflicted;
+    match Repo::open(dir).await {
+        Ok(repo) => {
+            for found in conflict::unmerged(&repo).await? {
+                if !conflicted.contains(&found.id) {
+                    conflicted.push(found.id);
+                }
+            }
+        }
+        Err(Error::NotARepository { .. }) => {}
+        Err(other) => return Err(other),
+    }
+    conflict::report_skipped(&conflicted);
+    let usable: Vec<Entry> = read
+        .usable
+        .into_iter()
+        .filter(|entry| !conflicted.iter().any(|id| id == entry.id.as_str()))
+        .collect();
+    let found = query.run(usable);
     if filters.raw {
-        print_json(&found)?;
+        let rows = found
+            .iter()
+            .map(entry_json)
+            .collect::<Result<Vec<_>, Error>>()?;
+        print_json(&rows)?;
     } else if !found.is_empty() {
         println!("{}", render_list(&found));
     }
+    report_seal_failures(seal_failures(&found));
     Ok(ExitCode::SUCCESS)
 }
 
@@ -611,20 +636,30 @@ async fn run_tags(dir: &Utf8Path, args: &TagsArgs) -> Result<ExitCode, Error> {
     if !args.of.is_empty() {
         let root = optional_root(dir).await?;
         let base = PathBase::new(root.as_deref(), &current_dir()?);
-        let git = root.map(crate::git::Git::new);
-        let mut locations: Vec<Location> = Vec::with_capacity(args.of.len());
-        for spec in &args.of {
-            let parsed = Location::parse(spec);
-            let path = match &git {
-                Some(git) => base.existing_or_first(git, &parsed.path).await?,
-                None => base
-                    .query(&parsed.path)
-                    .into_iter()
-                    .next()
-                    .unwrap_or_default(),
-            };
-            locations.push(Location { path, ..parsed });
-        }
+        let locations = match root {
+            Some(root) => match base.resolve(&crate::git::Git::new(root), &args.of).await? {
+                Ok(resolved) => resolved.locations,
+                Err(problems) => {
+                    for problem in problems {
+                        crate::report::print(&Error::usage(problem));
+                    }
+                    return Ok(ExitCode::FAILURE);
+                }
+            },
+            None => args
+                .of
+                .iter()
+                .map(|spec| {
+                    let parsed = Location::parse(spec);
+                    let path = base
+                        .query(&parsed.path)
+                        .into_iter()
+                        .next()
+                        .unwrap_or_default();
+                    Location { path, ..parsed }
+                })
+                .collect(),
+        };
         let scope = Scope::new(&config);
         if args.raw {
             print_json(&crate::tags::of_json(&scope, &locations))?;
@@ -860,7 +895,36 @@ async fn run_hook_pre_commit(backlog_rel: &str) -> Result<ExitCode, Error> {
     Ok(ExitCode::FAILURE)
 }
 
+async fn refuse_conflicts(command: &BacklogCommand, dir: &Utf8Path) -> Result<(), Error> {
+    let (inputs, refusal) = match command {
+        BacklogCommand::Show(args) => (std::slice::from_ref(&args.id), Refusal::Any),
+        BacklogCommand::Edit(args) => (std::slice::from_ref(&args.id), Refusal::Any),
+        BacklogCommand::Resolve(args) => (args.ids.as_slice(), Refusal::Any),
+        BacklogCommand::Reopen(args) => (args.ids.as_slice(), Refusal::Any),
+        BacklogCommand::Rm(args) => (args.ids.as_slice(), Refusal::ContentOnly),
+        BacklogCommand::List(_)
+        | BacklogCommand::Search(_)
+        | BacklogCommand::Locate(_)
+        | BacklogCommand::Create(_)
+        | BacklogCommand::Tags(_)
+        | BacklogCommand::Check(_)
+        | BacklogCommand::GcRefs(_)
+        | BacklogCommand::RepairRefs(_) => return Ok(()),
+    };
+    let known = entry_ids_on_disk(dir);
+    let wanted: Vec<String> = inputs
+        .iter()
+        .filter_map(|input| ids::resolve_in(&known, input).ok())
+        .collect();
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let repo = open_repo(dir).await?;
+    conflict::refuse(&repo, &wanted, refusal).await
+}
+
 async fn dispatch_backlog(command: &BacklogCommand, dir: &Utf8Path) -> Result<ExitCode, Error> {
+    refuse_conflicts(command, dir).await?;
     match command {
         BacklogCommand::List(args) => run_query(dir, &args.filters, None).await,
         BacklogCommand::Search(args) => {

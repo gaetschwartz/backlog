@@ -2,6 +2,8 @@ use std::io;
 
 use camino::Utf8PathBuf;
 
+use crate::conflict::Conflict;
+
 pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
 pub const MIGRATE_HINT: &str =
@@ -44,6 +46,8 @@ pub enum Error {
     NotUsable { id: String },
     #[oopsie("{id} is not an entry file")]
     NotAnEntryFile { id: String },
+    #[oopsie("{conflict}")]
+    MergeConflict { conflict: Conflict },
     #[oopsie("backlog directory {dir} does not exist")]
     MissingDirectory { dir: Utf8PathBuf },
     #[oopsie("missing {path}")]
@@ -209,7 +213,8 @@ impl Error {
             | Self::InvalidRegex { .. }
             | Self::Io { .. }
             | Self::Git { .. }
-            | Self::Json { .. } => Vec::new(),
+            | Self::Json { .. }
+            | Self::MergeConflict { .. } => Vec::new(),
         }
     }
 }
