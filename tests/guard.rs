@@ -7,7 +7,11 @@ use backlog::guard::{
 };
 use camino::{Utf8Path, Utf8PathBuf};
 
-const PROJECT: &str = "/tmp/backlog-guard-tests/proj";
+const PROJECT: &str = if cfg!(windows) {
+    "C:/tmp/backlog-guard-tests/proj"
+} else {
+    "/tmp/backlog-guard-tests/proj"
+};
 const PROJECT_PLACEHOLDER: &str = "@PROJ@";
 
 fn project() -> &'static Utf8Path {
@@ -264,6 +268,7 @@ fn an_entry_path_is_a_direct_child_of_the_directory() {
     assert!(!is_entry_path(dir, dir));
 }
 
+#[cfg(unix)]
 #[test]
 fn real_path_normalises_lexically_and_clamps_at_the_root() {
     let cwd = Utf8Path::new("/nonexistent-root/a/b");
@@ -345,6 +350,7 @@ fn scope_of_a_search_replace_is_matched_against_the_entry_directory() {
     let hits = |relative_path: &str, include_glob: &str| {
         scope_includes_entries(cwd, &dir, relative_path, include_glob)
     };
+    let absolute = format!("{PROJECT}/backlog");
     for (relative_path, include_glob) in [
         ("", "backlog/*.toml"),
         ("backlog", ""),
@@ -355,7 +361,7 @@ fn scope_of_a_search_replace_is_matched_against_the_entry_directory() {
         ("", "**"),
         ("", "**/*.toml"),
         ("backlog/abc123.toml", ""),
-        ("/tmp/backlog-guard-tests/proj/backlog", ""),
+        (absolute.as_str(), ""),
         ("", "backlog/abc123.toml"),
         ("", "./backlog/*.toml"),
         ("backlog", "*"),

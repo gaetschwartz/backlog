@@ -2,9 +2,9 @@ use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::config::Install;
 use crate::error::Error;
+use crate::init::refresh::plan_justfile_removal;
 use crate::init::{
-    Outcome, SkipReason, ensure_justfile_mod, install_git_hook, merge_claude_hooks,
-    write_install_record, write_skill,
+    Outcome, SkipReason, install_git_hook, merge_claude_hooks, write_install_record, write_skill,
 };
 use crate::migrate::legacy::LegacyConfig;
 use crate::repo::Repo;
@@ -23,7 +23,6 @@ struct Wiring {
     git_hook: bool,
     claude_hook: bool,
     skill: bool,
-    justfile: bool,
 }
 
 async fn detect(repo: &Repo, legacy: Option<&LegacyConfig>) -> Result<Wiring, Error> {
@@ -39,15 +38,10 @@ async fn detect(repo: &Repo, legacy: Option<&LegacyConfig>) -> Result<Wiring, Er
         .is_ok_and(|t| t.contains(LEGACY_SETTINGS_MARKER));
     let skill_present = std::fs::symlink_metadata(root.join(SKILL_LINK_REL))
         .is_ok_and(|m| m.file_type().is_symlink());
-    let justfile_present = JUSTFILE_NAMES.iter().any(|name| {
-        std::fs::read_to_string(root.join(name))
-            .is_ok_and(|t| t.lines().any(|l| l.trim_start().starts_with("mod backlog")))
-    });
     Ok(Wiring {
         git_hook: recorded.is_some_and(|i| i.git_hook) || hook_present,
         claude_hook: recorded.is_some_and(|i| i.claude_hook) || settings_present,
         skill: recorded.is_some_and(|i| i.skill) || skill_present,
-        justfile: recorded.is_some_and(|i| i.justfile) || justfile_present,
     })
 }
 
@@ -56,9 +50,6 @@ fn describe(outcome: &Outcome) -> &'static str {
         Outcome::Changed => "updated",
         Outcome::AlreadyUpToDate => "already up to date",
         Outcome::Skipped(SkipReason::Disabled) => "skipped",
-        Outcome::Skipped(SkipReason::OtherBacklogModule) => {
-            "skipped (another backlog module is declared)"
-        }
     }
 }
 
@@ -105,11 +96,13 @@ pub async fn report_plan(
         ("git pre-commit hook", wiring.git_hook),
         ("Claude Code hooks", wiring.claude_hook),
         ("Claude Code skill", wiring.skill),
-        ("justfile module", wiring.justfile),
     ] {
         if on {
             println!("would rewire the {label}");
         }
+    }
+    if plan_justfile_removal(repo.root(), &repo.rel, true)?.is_some() {
+        println!("would remove the `mod backlog` line from the justfile");
     }
     if remove_vendored {
         if let Some(path) = vendored_path(repo.root(), legacy) {
@@ -142,17 +135,23 @@ pub async fn apply(
     if wiring.skill {
         println!("Claude Code skill: {}", describe(&write_skill(root, true)?));
     }
-    if wiring.justfile {
-        println!(
-            "justfile module: {}",
-            describe(&ensure_justfile_mod(root, &repo.rel, true)?)
-        );
+    match plan_justfile_removal(root, &repo.rel, true)? {
+        Some(file) if file.note.is_none() => {
+            file.apply()?;
+            println!("justfile module: removed");
+        }
+        Some(file) => println!(
+            "justfile module: left untouched {} ({})",
+            file.path,
+            file.note.as_deref().unwrap_or_default()
+        ),
+        None => {}
     }
     let install = Install {
         git_hook: wiring.git_hook,
         claude_hook: wiring.claude_hook,
         skill: wiring.skill,
-        justfile: wiring.justfile,
+        obsolete_justfile: false,
     };
     write_install_record(&repo.dir, &install, Version::current())?;
     if std::fs::read_to_string(root.join(SETTINGS_REL)).is_ok_and(|t| t.contains(PERMISSION_MARKER))

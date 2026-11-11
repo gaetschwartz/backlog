@@ -294,13 +294,22 @@ async fn managed_file_findings(repo: &Repo, config: &Config) -> Vec<Finding> {
     };
     files
         .into_iter()
-        .filter(|file| file.status == FileStatus::Update)
-        .map(|file| {
-            Finding::new(
-                Level::Warning,
-                file.feature.label(),
-                format!("{} is out of date, run `backlog migrate`", file.path),
-            )
+        .filter_map(|file| {
+            let message = match file.status {
+                FileStatus::Update => {
+                    format!("{} is out of date, run `backlog migrate`", file.path)
+                }
+                FileStatus::Remove => {
+                    format!(
+                        "{} is obsolete, run `backlog migrate` to remove it",
+                        file.path
+                    )
+                }
+                FileStatus::UpToDate | FileStatus::Create | FileStatus::LeftUntouched => {
+                    return None;
+                }
+            };
+            Some(Finding::new(Level::Warning, file.feature.label(), message))
         })
         .collect()
 }

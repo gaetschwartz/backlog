@@ -6,15 +6,21 @@ use std::thread::sleep;
 use std::time::{Duration, SystemTime};
 
 use backlog::fingerprint::backlog_fingerprint;
+#[cfg(unix)]
+use backlog::hook::hook_backlog_dir;
 use backlog::hook::{
-    BoxError, DENY_REASON, Decision, HookEnv, hook_backlog_dir, hook_post, hook_pre, post_output,
-    pre_output, run_post, run_pre,
+    BoxError, DENY_REASON, Decision, HookEnv, hook_post, hook_pre, post_output, pre_output,
+    run_post, run_pre,
 };
 use camino::{Utf8Path, Utf8PathBuf};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-const PROJECT: &str = "/tmp/backlog-hook-tests/proj";
+const PROJECT: &str = if cfg!(windows) {
+    "C:/tmp/backlog-hook-tests/proj"
+} else {
+    "/tmp/backlog-hook-tests/proj"
+};
 const SERENA: &str = "mcp__plugin_serena_serena__";
 const ORIGINAL: &str = "original";
 const TAMPERED: &str = "tampered";
@@ -273,6 +279,7 @@ fn symlinked_spellings_of_the_backlog_are_resolved() {
     ));
 }
 
+#[cfg(unix)]
 #[test]
 fn the_backlog_directory_follows_the_configured_path_and_the_project_dir() {
     let write_to = |env: &HookEnv, file: &str| {
@@ -302,6 +309,7 @@ fn the_backlog_directory_follows_the_configured_path_and_the_project_dir() {
     ));
 }
 
+#[cfg(unix)]
 #[test]
 fn the_backlog_directory_base_falls_back_from_project_dir_to_payload_cwd_to_pwd() {
     let tmp = Utf8PathBuf::try_from(std::fs::canonicalize("/tmp").unwrap()).unwrap();

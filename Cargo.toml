@@ -23,6 +23,7 @@ camino = "1.2.6"
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
 clap = { version = "4.6.7", features = ["derive", "env", "wrap_help"] }
 dtparse = "2.0.1"
+dunce = "1.0.5"
 getrandom = "0.3"
 globset = "0.4.21"
 jiff = { version = "0.2.38", features = ["serde"] }

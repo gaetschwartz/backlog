@@ -74,9 +74,10 @@ pub fn dir_on_path(dir: &Utf8Path, path_var: Option<&OsStr>) -> bool {
     let Some(path_var) = path_var else {
         return false;
     };
-    let wanted = dir.canonicalize().ok();
+    let wanted = dunce::canonicalize(dir).ok();
     std::env::split_paths(path_var).any(|entry| {
-        entry == dir.as_std_path() || (wanted.is_some() && entry.canonicalize().ok() == wanted)
+        entry == dir.as_std_path()
+            || (wanted.is_some() && dunce::canonicalize(&entry).ok() == wanted)
     })
 }
 

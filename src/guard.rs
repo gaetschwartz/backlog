@@ -264,9 +264,8 @@ fn resolve_existing(path: Utf8PathBuf) -> Utf8PathBuf {
     let mut current = path.as_path();
     loop {
         if current.exists() {
-            let mut resolved = current
-                .canonicalize_utf8()
-                .unwrap_or_else(|_| current.to_path_buf());
+            let mut resolved =
+                crate::dir::canonicalize(current).unwrap_or_else(|_| current.to_path_buf());
             resolved.extend(missing_tail.iter().rev());
             return resolved;
         }
@@ -623,13 +622,12 @@ fn glob_may_match(glob: &str, dir_relative: &str) -> bool {
     extension.is_none_or(|extension| extension == ENTRY_EXTENSION)
 }
 
-fn relative_remainder<'p>(path: &'p Utf8Path, base: &Utf8Path) -> Option<&'p str> {
-    if path == base {
-        return Some("");
-    }
-    path.as_str()
-        .strip_prefix(base.as_str().trim_end_matches('/'))?
-        .strip_prefix('/')
+fn slash_separated(path: &Utf8Path) -> String {
+    path.as_str().replace(std::path::MAIN_SEPARATOR, "/")
+}
+
+fn relative_remainder(path: &Utf8Path, base: &Utf8Path) -> Option<String> {
+    path.strip_prefix(base).ok().map(slash_separated)
 }
 
 pub fn scope_includes_entries(
@@ -655,9 +653,9 @@ pub fn scope_includes_entries(
     if include_glob.is_empty() {
         return true;
     }
-    let dir_relative = match dir.as_str().strip_prefix(cwd.as_str()) {
-        Some(rest) if rest.starts_with('/') => &rest[1..],
+    let dir_relative = match dir.strip_prefix(cwd) {
+        Ok(rest) if !rest.as_str().is_empty() => slash_separated(rest),
         _ => from_scope,
     };
-    glob_may_match(include_glob, dir_relative)
+    glob_may_match(include_glob, &dir_relative)
 }

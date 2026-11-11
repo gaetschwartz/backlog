@@ -5,6 +5,16 @@ pub const CONFIG_FILE: &str = ".config.toml";
 pub const ENTRY_EXTENSION: &str = "toml";
 pub const DEFAULT_DIR_NAME: &str = "backlog";
 
+pub fn canonicalize(path: &Utf8Path) -> std::io::Result<Utf8PathBuf> {
+    let resolved = dunce::canonicalize(path.as_std_path())?;
+    Utf8PathBuf::from_path_buf(resolved).map_err(|resolved| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("path is not valid UTF-8: {}", resolved.display()),
+        )
+    })
+}
+
 pub fn lexical_normalize(path: &Utf8Path) -> Utf8PathBuf {
     let mut out = Utf8PathBuf::new();
     for component in path.components() {

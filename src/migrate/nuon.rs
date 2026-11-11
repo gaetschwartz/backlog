@@ -93,7 +93,7 @@ async fn plan(dir: &Utf8Path) -> Result<Plan, Error> {
                 git_hook: i.git_hook,
                 claude_hook: i.claude_hook,
                 skill: i.skill,
-                justfile: i.justfile,
+                obsolete_justfile: false,
             });
             config
         })

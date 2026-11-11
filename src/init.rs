@@ -29,7 +29,6 @@ use crate::vocab::normalize_ordered;
 const LABEL_GIT_HOOK: &str = "cannot install the git hook";
 const LABEL_CLAUDE_HOOK: &str = "cannot update the Claude Code settings";
 const LABEL_SKILL: &str = "cannot install the Claude Code skill";
-const LABEL_JUSTFILE: &str = "cannot add the justfile module";
 const LABEL_RECORD: &str = "cannot record the installation";
 const LABEL_APPLY: &str = "cannot write the changes";
 
@@ -53,10 +52,6 @@ pub struct InitArgs {
     pub skill: bool,
     #[arg(long, overrides_with = "skill")]
     pub no_skill: bool,
-    #[arg(long, overrides_with = "no_justfile")]
-    pub justfile: bool,
-    #[arg(long, overrides_with = "justfile")]
-    pub no_justfile: bool,
     #[arg(long)]
     pub force_skill: bool,
     #[arg(short = 'y', long)]
@@ -178,28 +173,6 @@ pub fn write_skill(repo_root: &Utf8Path, replace_legacy_symlink: bool) -> Result
     apply_plan(&plan_skill(repo_root, policy)?, LABEL_SKILL)
 }
 
-pub fn plan_justfile_mod(
-    repo_root: &Utf8Path,
-    backlog_rel: &str,
-    replace_legacy: bool,
-) -> Result<FeaturePlan, Error> {
-    planned(
-        justfile::plan(repo_root, backlog_rel, replace_legacy),
-        LABEL_JUSTFILE,
-    )
-}
-
-pub fn ensure_justfile_mod(
-    repo_root: &Utf8Path,
-    backlog_rel: &str,
-    replace_legacy: bool,
-) -> Result<Outcome, Error> {
-    apply_plan(
-        &plan_justfile_mod(repo_root, backlog_rel, replace_legacy)?,
-        LABEL_JUSTFILE,
-    )
-}
-
 pub fn write_install_record(
     backlog_dir: &Utf8Path,
     install: &Install,
@@ -305,9 +278,6 @@ fn state_text(style: Style, plan: &FeaturePlan) -> String {
         Outcome::Changed => style.bold("will change").to_string(),
         Outcome::AlreadyUpToDate => style.dim("already up to date").to_string(),
         Outcome::Skipped(SkipReason::Disabled) => style.dim("skipped (disabled)").to_string(),
-        Outcome::Skipped(SkipReason::OtherBacklogModule) => style
-            .warn("skipped (the justfile already declares another `mod backlog`)")
-            .to_string(),
     }
 }
 
@@ -353,7 +323,7 @@ pub async fn execute(
     style: Style,
     prompter: &mut dyn Prompter,
 ) -> Result<Report, Error> {
-    let cwd = cwd.canonicalize_utf8().map_err(io_error(cwd))?;
+    let cwd = dir::canonicalize(cwd).map_err(io_error(cwd))?;
     let root = git::repo_root(&cwd).await?;
     let mut asker = Asker::new(args.yes, prompter);
 
@@ -396,12 +366,7 @@ pub async fn execute(
             "Install the Claude Code skill",
             recorded.as_ref().map(|r| r.skill),
         )?,
-        justfile: ask_toggle(
-            &mut asker,
-            explicit(args.justfile, args.no_justfile),
-            "Add the backlog module to the justfile",
-            recorded.as_ref().map(|r| r.justfile),
-        )?,
+        obsolete_justfile: false,
     };
 
     let backlog_rel = dir
@@ -409,7 +374,7 @@ pub async fn execute(
         .map(|rel| rel.as_str().replace('\\', "/"))
         .unwrap_or_default();
     let disabled = || FeaturePlan::skipped(SkipReason::Disabled);
-    let plans = vec![
+    let mut plans = vec![
         (
             Feature::Config,
             record::plan(&dir, &install, Version::current(), tag_setup.as_ref())?,
@@ -444,15 +409,16 @@ pub async fn execute(
                 disabled()
             },
         ),
-        (
-            Feature::Justfile,
-            if install.justfile {
-                plan_justfile_mod(&root, &backlog_rel, false)?
-            } else {
-                disabled()
-            },
-        ),
     ];
+    if let Some(obsolete) = refresh::plan_justfile_removal(&root, &backlog_rel, false)? {
+        match obsolete.note {
+            Some(note) => notes.push(format!("{}: {note}", obsolete.path)),
+            None => plans.push((
+                Feature::Justfile,
+                obsolete.plan.with_detail("obsolete".to_owned()),
+            )),
+        }
+    }
 
     print_plan(style, &root, &plans, &notes);
     let outcomes = |plans: &[(Feature, FeaturePlan)]| -> Vec<(Feature, Outcome)> {

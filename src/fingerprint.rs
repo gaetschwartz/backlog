@@ -115,6 +115,37 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
+#[cfg(unix)]
+fn fold_content(
+    _hasher: &mut Sha256,
+    _path: &Utf8Path,
+    _kind: EntryKind,
+) -> Result<(), FingerprintError> {
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn fold_content(
+    hasher: &mut Sha256,
+    path: &Utf8Path,
+    kind: EntryKind,
+) -> Result<(), FingerprintError> {
+    if !matches!(kind, EntryKind::File) {
+        return Ok(());
+    }
+    match fs::read(path) {
+        Ok(bytes) => hasher.update(&bytes),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(fingerprint_oopsies::Stat {
+                path: path.to_owned(),
+            }
+            .build_error(source));
+        }
+    }
+    Ok(())
+}
+
 pub fn backlog_fingerprint(dir: &Utf8Path) -> Result<Fingerprint, FingerprintError> {
     let suffix = format!(".{ENTRY_EXTENSION}");
     let mut stats: Vec<EntryStat> = Vec::new();
@@ -144,6 +175,7 @@ pub fn backlog_fingerprint(dir: &Utf8Path) -> Result<Fingerprint, FingerprintErr
     stats.sort_unstable_by(|left, right| left.name.cmp(&right.name));
     let mut hasher = Sha256::new();
     for stat in &stats {
+        fold_content(&mut hasher, &dir.join(&stat.name), stat.kind)?;
         hasher.update(stat.name.as_bytes());
         hasher.update([0, stat.kind.tag()]);
         hasher.update(stat.size.to_le_bytes());

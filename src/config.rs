@@ -20,8 +20,9 @@ pub struct Install {
     pub claude_hook: bool,
     #[serde(default)]
     pub skill: bool,
-    #[serde(default)]
-    pub justfile: bool,
+    /// Obsolete key, read so older configs parse; `backlog migrate` drops it.
+    #[serde(default, rename = "justfile", skip_serializing)]
+    pub obsolete_justfile: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

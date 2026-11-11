@@ -1,6 +1,6 @@
 use camino::{Utf8Path, Utf8PathBuf};
 
-use crate::dir::ENTRY_EXTENSION;
+use crate::dir::{self, ENTRY_EXTENSION};
 use crate::error::Error;
 use crate::git::{self, Git};
 
@@ -13,7 +13,7 @@ pub struct Repo {
 
 impl Repo {
     pub async fn open(dir: &Utf8Path) -> Result<Self, Error> {
-        let dir = dir.canonicalize_utf8().unwrap_or_else(|_| dir.to_owned());
+        let dir = dir::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
         let root = git::repo_root(&dir).await?;
         let rel = match dir.strip_prefix(&root) {
             Ok(rel) => rel.as_str().replace('\\', "/"),

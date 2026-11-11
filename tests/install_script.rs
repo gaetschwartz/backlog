@@ -1,5 +1,6 @@
 mod common;
 
+#[cfg(unix)]
 use std::fs;
 use std::process::{Command, Output};
 
@@ -45,6 +46,7 @@ fn target_dir() -> (tempfile::TempDir, Utf8PathBuf) {
     (tmp, dir)
 }
 
+#[cfg(unix)]
 #[test]
 fn the_script_downloads_the_asset_the_binary_itself_would_pick_and_installs_it() {
     let Some(target) = Target::compiled() else {
@@ -68,6 +70,7 @@ fn the_script_downloads_the_asset_the_binary_itself_would_pick_and_installs_it()
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn the_script_installs_a_pinned_version_from_its_tag() {
     let Some(target) = Target::compiled() else {

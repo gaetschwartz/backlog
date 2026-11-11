@@ -129,7 +129,8 @@ whose pinned commit is missing from the clone is an error naming the id. Resolve
 - file name against id, id uniqueness, `blocked_by` targets (unknown ids, and cycles with the ids in order), tags (charset, configured vocabulary, `tags_required`);
 - a warning, never an error, for every tag with globs that none of the entry's locations match, unless its `out_of_scope` is `allow`;
 - a warning, never an error, for every entry still on an older schema (`N entries on schema 1, run `backlog migrate``) and for an older config;
-- a warning, never an error, for an installed skill, Justfile module or git hook that backlog manages but whose text differs from this binary's (`skill: .claude/skills/backlog/SKILL.md is out of date, run `backlog migrate``). It is silent when the feature is off in `[install]`, when the file is absent, and when the file is not backlog's own;
+- a warning, never an error, for an installed skill, rule or git hook that backlog manages but whose text differs from this binary's (`skill: .claude/skills/backlog/SKILL.md is out of date, run `backlog migrate``). It is silent when the feature is off in `[install]`, when the file is absent, and when the file is not backlog's own;
+- a warning, never an error, for the obsolete Justfile module that older releases installed (`justfile: backlog/backlog.Justfile is obsolete, run `backlog migrate` to remove it`);
 - that the backlog directory holds only `<id>.toml` files and `.config.toml`: any other `*.toml` file (a hidden file, a
   name that is not an id) is an error naming the file, and a symlinked entry is an error;
 - the pin ref `refs/backlog/<id>/<added_at_commit>`: an absent ref is only a warning (fresh clones and CI have none), and
@@ -176,7 +177,6 @@ tags = [
 git_hook = true
 claude_hook = true
 skill = true
-justfile = true
 ```
 
 `out_of_scope` (below) is optional and `backlog init` does not write it.
@@ -390,8 +390,8 @@ backlog init
 ```
 
 It asks, with the default shown: the backlog directory (`backlog`), the tags (a comma list, empty for free tags) and the minimum tags per entry (`0`, or `1` with a list), only when
-`.config.toml` does not exist yet, and whether to install the git pre-commit hook, the Claude Code hooks, the Claude
-Code skill, and the justfile module (all yes). Before it writes anything it prints the plan, naming every file it will
+`.config.toml` does not exist yet, and whether to install the git pre-commit hook, the Claude Code hooks and the Claude
+Code skill with its rule (all yes). Before it writes anything it prints the plan, naming every file it will
 create or change, and asks for confirmation. It then writes:
 
 - `<backlog dir>/.config.toml` (only when absent: `schema`, `tags`, `tags_required` and `min_version`, the running version) and always the
@@ -399,10 +399,10 @@ create or change, and asks for confirmation. It then writes:
 - `<git common dir>/hooks/pre-commit`, the shim described under "Git pre-commit hook";
 - the hooks in `.claude/settings.json`, merged with the existing JSON: other keys and other hooks are never touched, a key
   keeps its position, and our two entries are added only when absent;
-- `.claude/skills/backlog/SKILL.md`, the skill embedded in the binary;
-- `<backlog dir>/backlog.Justfile` (forwards each recipe to `backlog`) and, in the root `justfile` (`justfile`,
-  `Justfile` or `.justfile`, created when there is none), `mod backlog '<backlog dir>/backlog.Justfile'` in the quote style of the
-  existing `mod` lines. An existing `mod backlog` line is left alone.
+- `.claude/skills/backlog/SKILL.md`, the skill embedded in the binary, and `.claude/rules/backlog.md`, the short rule
+  Claude Code loads in every session;
+- the removal of the Justfile module older releases installed (`<backlog dir>/backlog.Justfile` and its
+  `mod backlog` line in the root justfile), as `migrate` does below.
 
 Running it again changes nothing and says `already up to date` per item; the recorded answers are its defaults. Flags:
 
@@ -413,8 +413,8 @@ Running it again changes nothing and says `already up to date` per item; the rec
 | `--tags a,b` | the closed tag set of a new backlog (omitted: any tag is accepted) |
 | `--tags-required N` | the minimum number of tags per entry of a new backlog |
 | `--dir PATH` | the backlog directory (relative to the current directory) |
-| `--no-git-hook`, `--no-claude-hook`, `--no-skill`, `--no-justfile` | leave that feature out (the positive forms `--git-hook`, ... answer yes without asking) |
-| `--force-skill` | overwrite a `SKILL.md` that backlog does not manage |
+| `--no-git-hook`, `--no-claude-hook`, `--no-skill` | leave that feature out (the positive forms `--git-hook`, ... answer yes without asking) |
+| `--force-skill` | overwrite a `SKILL.md` or rule file that backlog does not manage |
 
 It refuses, and writes nothing at all, when it would have to write through a symlinked hook, chain over an existing
 `pre-commit.before-backlog`, parse a `settings.json` that is not a JSON object, or overwrite a skill file it does not
@@ -484,10 +484,11 @@ running `--adopt` or `migrate` unasked, and how to recover from each `check` fin
 the binary and carries a `<!-- managed by backlog init -->` marker: `backlog init` overwrites it when it carries the marker
 (so a new release updates it) and refuses to touch a file that does not.
 
-### Justfile module
-
-Optional. `backlog.Justfile` gives `just backlog list`, `just backlog create ...` and so on; each recipe is
-`backlog <recipe> "$@"`, so the flags are the binary's own.
+A skill loads only when the agent judges it relevant, which misses the moment that matters most: a defect noticed in
+passing during unrelated work. `.claude/rules/backlog.md`, installed with the skill and managed the same way, is the
+always-loaded half: a few lines saying to record every found issue at once, ask before recording ideas, search before
+touching code, resolve when done, never edit entry files, and how to mention an entry (`` `<id>` (P<priority>) summary ``).
+It points at the skill for everything else.
 
 ### CI check
 
@@ -534,13 +535,16 @@ It prints a plan first (config changes, entries to upgrade, already current, ski
 
 It also refreshes the files `backlog init` manages, so an update of the binary needs no separate `init`. Only the features
 recorded `true` in the config's `[install]` table are considered, and only files that are backlog's own: the skill
-(`.claude/skills/backlog/SKILL.md`, recognised by its `managed by backlog init` marker), the Justfile module
-(`backlog.Justfile` next to the entries, and its `mod backlog` line) and the git `pre-commit` hook (recognised by its
-marker). `migrate` never forces: a skill or hook that is not backlog's is reported as `left untouched`, with the hint
+(`.claude/skills/backlog/SKILL.md` and `.claude/rules/backlog.md`, recognised by their `managed by backlog init`
+marker) and the git `pre-commit` hook (recognised by its marker). Whatever `[install]` says, it removes the obsolete
+Justfile module (`backlog.Justfile` next to the entries, and its `mod backlog` line; a root justfile left empty is
+deleted) when the module's text is one a backlog release installed, reports a hand-edited one as `left untouched`, and
+drops the `justfile` key from `[install]`. `migrate` never forces: a skill or hook that is not backlog's is reported as `left untouched`, with the hint
 (`backlog init --force-skill` for the skill), and this alone does not make the exit status non-zero. A file that is missing
 for a feature recorded `true` is created, as `init` would. The plan lists each file next to the config and the entries
-(`skill: update .claude/skills/backlog/SKILL.md`, `justfile: up to date`), `-r` adds a `files` array with
-`feature`, `status` (`up_to_date`, `update`, `left_untouched`, `create`), `path` and an optional `note`, and `--dry-run`
+(`skill: update .claude/skills/backlog/SKILL.md`, `justfile: remove backlog/backlog.Justfile ...`), `-r` adds a
+`files` array with `feature`, `status` (`up_to_date`, `update`, `left_untouched`, `create`, `remove`), `path` and an
+optional `note`, and `--dry-run`
 writes none of it. The data is migrated first, then the files; skipped entries do not stop the files, but the exit status
 stays non-zero for them. `--no-files` restricts the run to the schema. The Claude Code hooks in `.claude/settings.json`
 are not part of this: they are merged into a JSON file the user owns, so they stay with `backlog init`.
@@ -562,7 +566,7 @@ It converts the entries, the config and the pin refs in place, and rewires the h
 line to the new model: the git hook becomes the `backlog` shim (the old chained hook name is carried over), the old
 `nu ... claude.nu` entries in `.claude/settings.json` are replaced by the `backlog hook` commands, the
 `.claude/skills/backlog` symlink into the subtree becomes a directory with the embedded skill, and the
-`mod backlog` line points at `<backlog dir>/backlog.Justfile`. Entries are validated and their seals recomputed; it is
+`mod backlog` line that pointed into the subtree is removed. Entries are validated and their seals recomputed; it is
 idempotent, and it refuses to touch anything it cannot validate (the repository is left as it was). `--remove-vendored`
 also deletes the old subtree directory. The converted entries are written on the latest schema, and the general schema
 upgrade above then runs in the same invocation, so a NUON repository ends on the latest schema in one run. Then commit.
@@ -570,7 +574,7 @@ upgrade above then runs in the same invocation, so a NUON repository ends on the
 ### What changed from backlog-nu
 
 - A binary instead of Nushell scripts plus `just`: `backlog list` instead of `just backlog list`. `nu` and `just` are not
-  needed (the justfile module is optional).
+  needed.
 - Entries are `<id>.toml`, the config is `.config.toml` (comments survive), time is RFC 3339 UTC, and `-r` prints JSON
   instead of NUON. The seal is the SHA-256 of canonical JSON, as before, over the same fields.
 - Entries carry a `schema` (now 2, with `tags`); `migrate` maps both old Nushell schemas, and any older Rust schema, onto the latest.

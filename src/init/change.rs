@@ -8,7 +8,6 @@ use super::files::{self, FileMode};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkipReason {
     Disabled,
-    OtherBacklogModule,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +32,9 @@ pub enum Change {
     RemoveLink {
         path: Utf8PathBuf,
     },
+    Remove {
+        path: Utf8PathBuf,
+    },
 }
 
 impl Change {
@@ -45,6 +47,12 @@ impl Change {
         }
     }
 
+    pub fn remove(path: &Utf8Path) -> Self {
+        Self::Remove {
+            path: path.to_owned(),
+        }
+    }
+
     pub fn rename(from: &Utf8Path, to: &Utf8Path) -> Self {
         Self::Rename {
             from: from.to_owned(),
@@ -53,7 +61,12 @@ impl Change {
     }
 
     pub fn describe(&self, root: &Utf8Path) -> String {
-        let shown = |path: &Utf8Path| path.strip_prefix(root).unwrap_or(path).to_string();
+        let shown = |path: &Utf8Path| {
+            path.strip_prefix(root)
+                .unwrap_or(path)
+                .as_str()
+                .replace(std::path::MAIN_SEPARATOR, "/")
+        };
         match self {
             Self::Write {
                 path,
@@ -67,6 +80,7 @@ impl Change {
             } => format!("create {}", shown(path)),
             Self::Rename { from, to } => format!("move {} to {}", shown(from), shown(to)),
             Self::RemoveLink { path } => format!("remove the symlink {}", shown(path)),
+            Self::Remove { path } => format!("remove {}", shown(path)),
         }
     }
 
@@ -82,6 +96,7 @@ impl Change {
             }
             Self::Rename { from, to } => fs::rename(from, to).map_err(files::io_error(from)),
             Self::RemoveLink { path } => remove_link(path),
+            Self::Remove { path } => fs::remove_file(path).map_err(files::io_error(path)),
         }
     }
 }

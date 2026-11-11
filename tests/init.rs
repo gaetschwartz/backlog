@@ -1,11 +1,12 @@
 use std::fs;
-use std::process::{Command, Output};
+use std::process::Command;
+#[cfg(unix)]
+use std::process::Output;
 
 use backlog::config::{Config, Install};
 use backlog::error::Error;
-use backlog::init::{
-    self, InitArgs, LinePrompter, Outcome, SkipReason, Style, claude, git_hook, justfile, skill,
-};
+use backlog::init::refresh::{self, FileStatus};
+use backlog::init::{self, InitArgs, LinePrompter, Outcome, Style, claude, git_hook, skill};
 use backlog::version::Version;
 use backlog::vocab::Vocabulary;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -54,6 +55,8 @@ async fn run_init(root: &Utf8Path, args: &InitArgs) -> Result<init::Report, Erro
     init::execute(root, args, Style::plain(), &mut prompter).await
 }
 
+#[cfg(unix)]
+#[cfg(unix)]
 fn make_executable(path: &Utf8Path) {
     let status = Command::new("chmod")
         .arg("755")
@@ -63,6 +66,7 @@ fn make_executable(path: &Utf8Path) {
     assert!(status.success());
 }
 
+#[cfg(unix)]
 fn run_hook(root: &Utf8Path, path_dirs: &str) -> Output {
     Command::new("sh")
         .arg(root.join(".git/hooks/pre-commit"))
@@ -95,23 +99,20 @@ async fn init_sets_everything_up_and_a_second_run_changes_nothing() {
             git_hook: true,
             claude_hook: true,
             skill: true,
-            justfile: true
+            obsolete_justfile: false
         })
     );
     assert_eq!(config.min_version, Some(Version::current().to_string()));
     assert!(read(&root.join(".git/hooks/pre-commit")).contains(git_hook::MARKER));
     assert_eq!(
         read(&root.join(".claude/skills/backlog/SKILL.md")),
-        skill::SKILL_TEXT
+        skill::SKILL.text
     );
     assert_eq!(
-        read(&root.join("justfile")),
-        "mod backlog 'backlog/backlog.Justfile'\n"
+        read(&root.join(".claude/rules/backlog.md")),
+        skill::RULE.text
     );
-    assert_eq!(
-        read(&root.join("backlog/backlog.Justfile")),
-        justfile::MODULE_TEXT
-    );
+    assert!(!root.join("justfile").exists());
 
     let snapshot = |root: &Utf8Path| {
         [
@@ -119,7 +120,7 @@ async fn init_sets_everything_up_and_a_second_run_changes_nothing() {
             ".git/hooks/pre-commit",
             ".claude/settings.json",
             ".claude/skills/backlog/SKILL.md",
-            "justfile",
+            ".claude/rules/backlog.md",
         ]
         .map(|rel| read(&root.join(rel)))
     };
@@ -162,12 +163,8 @@ async fn init_honours_flags_and_remembers_recorded_answers() {
             git_hook: false,
             claude_hook: true,
             skill: false,
-            justfile: true
+            obsolete_justfile: false
         })
-    );
-    assert_eq!(
-        read(&root.join("justfile")),
-        "mod backlog 'docs/backlog/backlog.Justfile'\n"
     );
 
     let again = run_init(
@@ -328,6 +325,7 @@ fn an_unparsable_settings_file_is_left_untouched() {
     assert_eq!(read(&settings), "{ not json");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn the_git_hook_chains_a_foreign_hook_and_fails_open_without_backlog() {
     let fixture = fixture();
@@ -368,6 +366,7 @@ async fn the_git_hook_chains_a_foreign_hook_and_fails_open_without_backlog() {
     assert_eq!(run_hook(root, "/usr/bin:/bin").status.code(), Some(3));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn the_git_hook_execs_backlog_with_the_directory() {
     let fixture = fixture();
@@ -502,7 +501,7 @@ fn the_skill_refuses_a_foreign_file_and_replaces_a_legacy_symlink() {
             .file_type()
             .is_symlink()
     );
-    assert_eq!(read(&file), skill::SKILL_TEXT);
+    assert_eq!(read(&file), skill::SKILL.text);
     assert_eq!(
         init::write_skill(root, true).expect("again"),
         Outcome::AlreadyUpToDate
@@ -510,55 +509,89 @@ fn the_skill_refuses_a_foreign_file_and_replaces_a_legacy_symlink() {
 }
 
 #[test]
-fn the_justfile_module_is_appended_in_the_existing_quote_style_and_never_duplicated() {
+fn the_obsolete_justfile_module_is_removed_with_its_mod_line() {
     let fixture = fixture();
     let root = &fixture.root;
+    fs::create_dir_all(root.join("backlog")).expect("mkdir");
+    fs::write(
+        root.join("backlog/backlog.Justfile"),
+        include_str!("fixtures/backlog.Justfile"),
+    )
+    .expect("write module");
     fs::write(
         root.join("justfile"),
-        "mod docs \"docs/mod.just\"\n\ndefault:\n  just --list",
+        "mod docs \"docs/mod.just\"\nmod backlog 'backlog/backlog.Justfile'\n\ndefault:\n  just --list\n",
     )
-    .expect("write");
+    .expect("write justfile");
+    let file = refresh::plan_justfile_removal(root, "backlog", false)
+        .expect("plan")
+        .expect("found");
     assert_eq!(
-        init::ensure_justfile_mod(root, "backlog", false).expect("ensure"),
-        Outcome::Changed
+        (file.status, file.path.as_str()),
+        (FileStatus::Remove, "backlog/backlog.Justfile")
     );
+    file.apply().expect("apply");
+    assert!(!root.join("backlog/backlog.Justfile").exists());
     assert_eq!(
         read(&root.join("justfile")),
-        "mod docs \"docs/mod.just\"\n\ndefault:\n  just --list\nmod backlog \"backlog/backlog.Justfile\"\n"
+        "mod docs \"docs/mod.just\"\n\ndefault:\n  just --list\n"
     );
-    assert_eq!(
-        init::ensure_justfile_mod(root, "backlog", false).expect("again"),
-        Outcome::AlreadyUpToDate
+    assert!(
+        refresh::plan_justfile_removal(root, "backlog", false)
+            .expect("again")
+            .is_none()
     );
 }
 
 #[test]
-fn a_foreign_backlog_module_is_left_alone_and_a_vendored_one_is_rewritten_on_request() {
+fn an_edited_module_is_left_alone_and_a_justfile_left_empty_is_deleted() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    fs::create_dir_all(root.join("backlog")).expect("mkdir");
+    fs::write(
+        root.join("backlog/backlog.Justfile"),
+        "set quiet\nmine:\n  echo\n",
+    )
+    .expect("write");
+    fs::write(
+        root.join("Justfile"),
+        "mod backlog 'backlog/backlog.Justfile'\n",
+    )
+    .expect("write");
+    let file = refresh::plan_justfile_removal(root, "backlog", false)
+        .expect("plan")
+        .expect("found");
+    assert_eq!(file.status, FileStatus::LeftUntouched);
+
+    fs::remove_file(root.join("backlog/backlog.Justfile")).expect("rm");
+    refresh::plan_justfile_removal(root, "backlog", false)
+        .expect("plan")
+        .expect("found")
+        .apply()
+        .expect("apply");
+    assert!(!root.join("Justfile").exists());
+}
+
+#[test]
+fn a_vendored_module_line_is_removed_only_when_asked() {
     let fixture = fixture();
     let root = &fixture.root;
     fs::write(
-        root.join("Justfile"),
+        root.join("justfile"),
         "mod backlog 'tools/backlog-nu/backlog.Justfile'\nset quiet\n",
     )
     .expect("write");
-    assert_eq!(
-        init::ensure_justfile_mod(root, "backlog", false).expect("skip"),
-        Outcome::Skipped(SkipReason::OtherBacklogModule)
+    assert!(
+        refresh::plan_justfile_removal(root, "backlog", false)
+            .expect("plan")
+            .is_none()
     );
-    assert!(!root.join("backlog/backlog.Justfile").exists());
-    assert_eq!(
-        init::ensure_justfile_mod(root, "backlog", true).expect("rewrite"),
-        Outcome::Changed
-    );
-    assert_eq!(
-        read(&root.join("Justfile")),
-        "mod backlog 'backlog/backlog.Justfile'\nset quiet\n"
-    );
-    let names: Vec<_> = fs::read_dir(root)
-        .expect("read_dir")
-        .map(|entry| entry.expect("entry").file_name())
-        .collect();
-    assert!(!names.iter().any(|name| name == "justfile"));
+    refresh::plan_justfile_removal(root, "backlog", true)
+        .expect("plan")
+        .expect("found")
+        .apply()
+        .expect("apply");
+    assert_eq!(read(&root.join("justfile")), "set quiet\n");
 }
 
 #[test]
@@ -575,7 +608,7 @@ fn the_install_record_never_lowers_min_version_and_keeps_comments() {
         git_hook: true,
         claude_hook: false,
         skill: true,
-        justfile: false,
+        obsolete_justfile: false,
     };
     assert_eq!(
         init::write_install_record(&dir, &install, Version::current()).expect("record"),

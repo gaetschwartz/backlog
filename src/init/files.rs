@@ -82,7 +82,7 @@ pub fn write_atomic(path: &Utf8Path, bytes: &[u8], mode: FileMode) -> io::Result
         fs::create_dir_all(parent)?;
     }
     let target = if is_symlink(path) {
-        path.canonicalize_utf8()?
+        crate::dir::canonicalize(path)?
     } else {
         path.to_owned()
     };

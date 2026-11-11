@@ -115,6 +115,11 @@ pub fn upgrade(text: &str, force_bump: bool, current: Version) -> Result<Option<
     for step in &STEPS[(from as usize - 1)..] {
         changes.extend(step(&mut doc)?);
     }
+    if let Some(Item::Table(install)) = doc.get_mut("install")
+        && install.remove("justfile").is_some()
+    {
+        changes.push("drop install.justfile".to_owned());
+    }
     if from < CONFIG_SCHEMA {
         set_schema(&mut doc, CONFIG_SCHEMA);
         changes.push(format!("schema = {CONFIG_SCHEMA}"));

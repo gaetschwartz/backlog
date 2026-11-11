@@ -15,19 +15,18 @@ const KEY_MIN_VERSION: &str = "min_version";
 const KEY_GIT_HOOK: &str = "git_hook";
 const KEY_CLAUDE_HOOK: &str = "claude_hook";
 const KEY_SKILL: &str = "skill";
-const KEY_JUSTFILE: &str = "justfile";
+const KEY_OBSOLETE_JUSTFILE: &str = "justfile";
 
 pub struct TagSetup {
     pub tags: Vec<String>,
     pub required: usize,
 }
 
-fn install_pairs(install: &Install) -> [(&'static str, bool); 4] {
+fn install_pairs(install: &Install) -> [(&'static str, bool); 3] {
     [
         (KEY_GIT_HOOK, install.git_hook),
         (KEY_CLAUDE_HOOK, install.claude_hook),
         (KEY_SKILL, install.skill),
-        (KEY_JUSTFILE, install.justfile),
     ]
 }
 
@@ -36,6 +35,7 @@ fn set_install(doc: &mut DocumentMut, install: &Install) {
         for (key, enabled) in install_pairs(install) {
             table[key] = value(enabled);
         }
+        table.remove(KEY_OBSOLETE_JUSTFILE);
         return;
     }
     let mut table = Table::new();

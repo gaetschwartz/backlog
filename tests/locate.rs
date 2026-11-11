@@ -360,6 +360,7 @@ fn non_ascii_paths_translate_through_the_fallback() {
     non_ascii_scenario(true);
 }
 
+#[cfg(unix)]
 fn quoted_scenario(rewrite_history: bool) {
     let name = "dir sp/a\"b\tc.txt";
     let renamed = "dir sp/\\d\u{e9}.txt";
@@ -392,11 +393,13 @@ fn quoted_scenario(rewrite_history: bool) {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn paths_with_quotes_tabs_and_backslashes_translate_through_blame() {
     quoted_scenario(false);
 }
 
+#[cfg(unix)]
 #[test]
 fn paths_with_quotes_tabs_and_backslashes_translate_through_the_fallback() {
     quoted_scenario(true);

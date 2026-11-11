@@ -2,8 +2,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use backlog::entry::{CommitSha, EntryId, Location};
-use backlog::init::justfile::MODULE_TEXT;
-use backlog::init::skill::{MANAGED_MARKER, SKILL_TEXT};
+use backlog::init::skill::{self, MANAGED_MARKER};
 use backlog::schema::v1::EntryV1;
 use tempfile::TempDir;
 
@@ -176,7 +175,7 @@ fn a_v1_repo_migrates_to_a_clean_latest_repo() {
         )
     );
     assert_eq!(ok(f.path(), &["check"]), "0 errors, 0 warnings\n");
-    assert_eq!(read(f.path(), SKILL), SKILL_TEXT);
+    assert_eq!(read(f.path(), SKILL), skill::SKILL.text);
     assert!(read(f.path(), ".git/hooks/pre-commit").contains("backlog managed pre-commit hook"));
     assert!(out.contains("skill: create .claude/skills/backlog/SKILL.md"));
     assert!(out.contains("git hook: create .git/hooks/pre-commit"));
@@ -384,6 +383,9 @@ fn reopen_refuses_an_entry_that_the_config_no_longer_allows() {
 
 const SKILL: &str = ".claude/skills/backlog/SKILL.md";
 const MODULE: &str = "backlog/backlog.Justfile";
+const MODULE_TEXT: &str = include_str!("fixtures/backlog.Justfile");
+const MOD_LINE: &str = "mod backlog 'backlog/backlog.Justfile'\n";
+const RULE: &str = ".claude/rules/backlog.md";
 const SCHEMA_2: &str = "schema = 2\ntags_required = 0\n";
 
 fn read(root: &Path, rel: &str) -> String {
@@ -419,27 +421,36 @@ fn stamps(root: &Path, rels: &[&str]) -> Vec<(Vec<u8>, std::time::SystemTime)> {
 }
 
 #[test]
-fn stale_managed_skill_and_justfile_are_updated_on_a_schema_2_repo() {
+fn migrate_updates_the_skill_creates_the_rule_and_removes_the_justfile_module() {
     let f = files_repo("skill = true\njustfile = true\n");
     put(f.path(), SKILL, &stale_skill());
-    put(f.path(), MODULE, "stale\n");
-    put(
-        f.path(),
-        "justfile",
-        "mod backlog 'backlog/backlog.Justfile'\n",
-    );
+    put(f.path(), MODULE, MODULE_TEXT);
+    put(f.path(), "justfile", MOD_LINE);
     let out = ok(f.path(), &["migrate"]);
     assert!(
         out.contains("skill: update .claude/skills/backlog/SKILL.md"),
         "{out}"
     );
     assert!(
-        out.contains("justfile: update backlog/backlog.Justfile"),
+        out.contains("skill: create .claude/rules/backlog.md"),
         "{out}"
     );
-    assert!(out.contains("refreshed 2 managed file(s)"), "{out}");
-    assert_eq!(read(f.path(), SKILL), SKILL_TEXT);
-    assert_eq!(read(f.path(), MODULE), MODULE_TEXT);
+    assert!(
+        out.contains(
+            "justfile: remove backlog/backlog.Justfile and its `mod backlog` line (obsolete)"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("config: drop install.justfile"), "{out}");
+    assert!(out.contains("refreshed 3 managed file(s)"), "{out}");
+    assert_eq!(read(f.path(), SKILL), skill::SKILL.text);
+    assert_eq!(read(f.path(), RULE), skill::RULE.text);
+    assert!(!f.path().join(MODULE).exists());
+    assert!(!f.path().join("justfile").exists());
+    assert_eq!(
+        read(f.path(), "backlog/.config.toml"),
+        format!("{SCHEMA_2}\n[install]\nskill = true\n")
+    );
     assert_eq!(ok(f.path(), &["check"]), "0 errors, 0 warnings\n");
 }
 
@@ -447,6 +458,7 @@ fn stale_managed_skill_and_justfile_are_updated_on_a_schema_2_repo() {
 fn a_foreign_skill_is_left_untouched_with_the_hint_and_exits_zero() {
     let f = files_repo("skill = true\n");
     put(f.path(), SKILL, "my own skill\n");
+    put(f.path(), RULE, skill::RULE.text);
     let out = ok(f.path(), &["migrate"]);
     assert!(
         out.contains("skill: left untouched .claude/skills/backlog/SKILL.md"),
@@ -459,45 +471,55 @@ fn a_foreign_skill_is_left_untouched_with_the_hint_and_exits_zero() {
 
 #[test]
 fn features_recorded_off_are_not_touched() {
-    let f = files_repo("skill = false\njustfile = false\ngit_hook = false\n");
+    let f = files_repo("skill = false\ngit_hook = false\n");
     put(f.path(), SKILL, &stale_skill());
-    put(f.path(), MODULE, "stale\n");
     let out = ok(f.path(), &["migrate"]);
     assert!(!out.contains("skill:"), "{out}");
     assert!(out.contains("nothing to migrate"), "{out}");
     assert_eq!(read(f.path(), SKILL), stale_skill());
+    assert!(!f.path().join(RULE).exists());
+}
+
+#[test]
+fn a_hand_edited_justfile_module_is_left_untouched() {
+    let f = files_repo("skill = false\n");
+    put(f.path(), MODULE, "stale\n");
+    put(f.path(), "justfile", MOD_LINE);
+    let out = ok(f.path(), &["migrate"]);
+    assert!(
+        out.contains("justfile: left untouched backlog/backlog.Justfile (obsolete, but edited by hand; delete it and its `mod backlog` line yourself)"),
+        "{out}"
+    );
     assert_eq!(read(f.path(), MODULE), "stale\n");
+    assert_eq!(read(f.path(), "justfile"), MOD_LINE);
 }
 
 #[test]
 fn dry_run_lists_the_files_and_writes_nothing() {
     let f = files_repo("skill = true\njustfile = true\n");
     put(f.path(), SKILL, &stale_skill());
-    put(f.path(), MODULE, "stale\n");
-    put(
-        f.path(),
-        "justfile",
-        "mod backlog 'backlog/backlog.Justfile'\n",
-    );
+    put(f.path(), MODULE, MODULE_TEXT);
+    put(f.path(), "justfile", MOD_LINE);
     let rels = [SKILL, MODULE, "justfile", "backlog/.config.toml"];
     let before = stamps(f.path(), &rels);
     let out = ok(f.path(), &["migrate", "--dry-run"]);
     assert!(out.contains("skill: update"), "{out}");
-    assert!(out.contains("justfile: update"), "{out}");
+    assert!(out.contains("justfile: remove"), "{out}");
     assert!(out.contains("dry run: nothing was written"), "{out}");
     assert_eq!(stamps(f.path(), &rels), before);
+    assert!(!f.path().join(RULE).exists());
 }
 
 #[test]
 fn a_second_run_after_refreshing_files_writes_nothing() {
-    let f = files_repo("skill = true\njustfile = true\n");
+    let f = files_repo("skill = true\n");
     put(f.path(), SKILL, &stale_skill());
     ok(f.path(), &["migrate"]);
-    let rels = [SKILL, MODULE, "justfile"];
+    let rels = [SKILL, RULE, "backlog/.config.toml"];
     let before = stamps(f.path(), &rels);
     let out = ok(f.path(), &["migrate"]);
     assert!(out.contains("skill: up to date"), "{out}");
-    assert!(out.contains("justfile: up to date"), "{out}");
+    assert!(!out.contains("justfile"), "{out}");
     assert!(out.contains("nothing to migrate"), "{out}");
     assert_eq!(stamps(f.path(), &rels), before);
 }
@@ -516,21 +538,18 @@ fn no_files_keeps_the_schema_only_behaviour() {
 
 #[test]
 fn raw_output_has_a_files_section_with_per_feature_status() {
-    let f = files_repo("skill = true\njustfile = true\ngit_hook = true\n");
+    let f = files_repo("skill = true\ngit_hook = true\n");
     put(f.path(), SKILL, "foreign\n");
     put(f.path(), MODULE, MODULE_TEXT);
-    put(
-        f.path(),
-        "justfile",
-        "mod backlog 'backlog/backlog.Justfile'\n",
-    );
+    put(f.path(), "justfile", MOD_LINE);
     let report = json(f.path(), &["migrate", "--dry-run", "-r"]);
     assert_eq!(
         report["files"],
         serde_json::json!([
             {"feature": "skill", "status": "left_untouched", "path": SKILL,
              "note": "not managed by backlog; `backlog init --force-skill` replaces it"},
-            {"feature": "justfile", "status": "up_to_date", "path": MODULE},
+            {"feature": "skill", "status": "create", "path": RULE},
+            {"feature": "justfile", "status": "remove", "path": MODULE},
             {"feature": "git_hook", "status": "create", "path": ".git/hooks/pre-commit"},
         ])
     );
@@ -568,22 +587,18 @@ fn a_skipped_entry_still_refreshes_the_files_and_fails_the_run() {
     put(f.path(), SKILL, &stale_skill());
     let out = run(f.path(), &["migrate"]);
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(read(f.path(), SKILL), SKILL_TEXT);
+    assert_eq!(read(f.path(), SKILL), skill::SKILL.text);
 }
 
 #[test]
-fn check_warns_only_for_stale_managed_files() {
-    let f = files_repo("skill = true\njustfile = true\n");
+fn check_warns_for_stale_managed_files_and_the_obsolete_module() {
+    let f = files_repo("skill = true\n");
     let clean = ok(f.path(), &["check"]);
     assert_eq!(clean, "0 errors, 0 warnings\n", "absent files are silent");
 
     put(f.path(), SKILL, &stale_skill());
-    put(f.path(), MODULE, "stale\n");
-    put(
-        f.path(),
-        "justfile",
-        "mod backlog 'backlog/backlog.Justfile'\n",
-    );
+    put(f.path(), MODULE, MODULE_TEXT);
+    put(f.path(), "justfile", MOD_LINE);
     let out = ok(f.path(), &["check"]);
     assert!(
         out.contains(
@@ -593,7 +608,7 @@ fn check_warns_only_for_stale_managed_files() {
     );
     assert!(
         out.contains(
-            "warning: justfile: backlog/backlog.Justfile is out of date, run `backlog migrate`"
+            "warning: justfile: backlog/backlog.Justfile is obsolete, run `backlog migrate` to remove it"
         ),
         "{out}"
     );
@@ -602,14 +617,13 @@ fn check_warns_only_for_stale_managed_files() {
     put(f.path(), SKILL, "foreign\n");
     assert!(ok(f.path(), &["check"]).ends_with("0 errors, 1 warnings\n"));
 
-    ok(f.path(), &["migrate", "--no-files"]);
-    put(f.path(), MODULE, MODULE_TEXT);
+    ok(f.path(), &["migrate"]);
     assert_eq!(ok(f.path(), &["check"]), "0 errors, 0 warnings\n");
 }
 
 #[test]
 fn check_is_silent_for_features_recorded_off_and_never_writes() {
-    let f = files_repo("skill = false\njustfile = false\n");
+    let f = files_repo("skill = false\n");
     put(f.path(), SKILL, &stale_skill());
     put(f.path(), MODULE, "stale\n");
     let rels = [SKILL, MODULE];

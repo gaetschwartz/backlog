@@ -115,7 +115,12 @@ fn update_installs_the_asset_for_the_running_target_after_verifying_its_checksum
         }
     );
     assert_eq!(fs::read(&exe).expect("read"), MUSL_BYTES);
-    assert_eq!(leftovers(&exe), vec!["backlog".to_owned()]);
+    let expected: &[&str] = if cfg!(windows) {
+        &["backlog", "backlog.old"]
+    } else {
+        &["backlog"]
+    };
+    assert_eq!(leftovers(&exe), expected);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
