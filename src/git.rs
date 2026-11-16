@@ -3,6 +3,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 use tracing::debug;
@@ -74,6 +75,37 @@ async fn spawn(mut command: Command, args: &[&str]) -> Result<Output, GitError> 
     })
 }
 
+async fn spawn_fed(mut command: Command, args: &[&str], input: &[u8]) -> Result<Output, GitError> {
+    debug!(command = %command_text(args), "git");
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|source| GitError::Spawn { source })?;
+    let stdin = child.stdin.take();
+    let feed = async move {
+        match stdin {
+            Some(mut stdin) => stdin.write_all(input).await,
+            None => Ok(()),
+        }
+    };
+    let (fed, output) = tokio::join!(feed, child.wait_with_output());
+    let output = output.map_err(|source| GitError::Spawn { source })?;
+    if output.status.success()
+        && let Err(source) = fed
+    {
+        return Err(GitError::Spawn { source });
+    }
+    Ok(Output {
+        success: output.status.success(),
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
 pub async fn repo_root(dir: &Utf8Path) -> Result<Utf8PathBuf, Error> {
     let mut command = Command::new(GIT);
     command.args(["-C", dir.as_str(), "rev-parse", "--show-toplevel"]);
@@ -112,6 +144,20 @@ impl Git {
             ])
             .args(args);
         spawn(command, args).await
+    }
+
+    async fn run_fed(&self, args: &[&str], input: &[u8]) -> Result<Output, GitError> {
+        let mut command = Command::new(GIT);
+        command
+            .args([
+                "-C",
+                self.root.as_str(),
+                "-c",
+                "core.quotepath=false",
+                "--literal-pathspecs",
+            ])
+            .args(args);
+        spawn_fed(command, args, input).await
     }
 
     pub async fn out(&self, args: &[&str]) -> Result<String, GitError> {
@@ -291,18 +337,30 @@ impl Git {
             .collect())
     }
 
-    pub async fn on_remote_branch(&self, commit: &str) -> Result<bool, GitError> {
-        let text = self
-            .out(&[
-                "for-each-ref",
-                "--count=1",
-                "--format=%(refname)",
-                "--contains",
-                commit,
-                "refs/remotes",
-            ])
-            .await?;
-        Ok(!text.trim().is_empty())
+    pub async fn commits_off_remote(&self, commits: &[&str]) -> Result<HashSet<String>, GitError> {
+        if commits.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let mut input = String::with_capacity(commits.len() * (commits[0].len() + 1));
+        for commit in commits {
+            input.push_str(commit);
+            input.push('\n');
+        }
+        let args = ["rev-list", "--stdin", "--not", "--remotes"];
+        let output = self.run_fed(&args, input.as_bytes()).await?;
+        if !output.success {
+            return Err(GitError::Failed {
+                args: command_text(&args),
+                stderr: output.stderr,
+            });
+        }
+        let wanted: HashSet<&str> = commits.iter().copied().collect();
+        Ok(output
+            .stdout
+            .lines()
+            .filter(|line| wanted.contains(line))
+            .map(str::to_owned)
+            .collect())
     }
 
     pub async fn merge_base(&self, a: &str, b: &str) -> Result<Option<String>, GitError> {
@@ -503,5 +561,36 @@ impl Git {
 impl From<GitError> for Error {
     fn from(source: GitError) -> Self {
         Self::Git { source }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    const LINES: usize = 5_000;
+
+    #[tokio::test]
+    async fn input_and_output_larger_than_the_pipe_buffers_do_not_deadlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_owned()).unwrap();
+        let init = std::process::Command::new(GIT)
+            .args(["-C", root.as_str(), "init", "-q"])
+            .status()
+            .unwrap();
+        assert!(init.success());
+        let input = format!("{}\n", "1".repeat(40)).repeat(LINES);
+        let git = Git::new(root);
+        let output = tokio::time::timeout(
+            Duration::from_secs(30),
+            git.run_fed(&["cat-file", "--batch-check"], input.as_bytes()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(output.success);
+        assert_eq!(output.stdout.lines().count(), LINES);
     }
 }

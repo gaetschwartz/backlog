@@ -16,7 +16,7 @@ use crate::init::Feature;
 use crate::init::git_hook;
 use crate::init::refresh::{self, FileStatus};
 use crate::refs::{
-    PinStanding, has_remote_branches, legacy_refs, pin_standing, pinned_ids, pins_held_elsewhere,
+    PinStanding, RemoteStanding, has_remote_branches, legacy_refs, pinned_ids, pins_held_elsewhere,
 };
 use crate::repin::choose_pin;
 use crate::repo::Repo;
@@ -159,6 +159,19 @@ async fn pin_findings(
         .iter()
         .filter_map(|r| Some((r.id.as_str(), r.commit.as_deref()?)))
         .collect();
+    let standings = RemoteStanding::classify(
+        repo,
+        entries
+            .iter()
+            .filter(|entry| {
+                entry.resolution.is_none()
+                    && !entry.locations.is_empty()
+                    && entry.added_at_commit.is_full()
+            })
+            .map(|entry| entry.added_at_commit.as_str()),
+        remotes,
+    )
+    .await?;
     let mut unpinned: Vec<&str> = Vec::new();
     let mut missing: Vec<&str> = Vec::new();
     let mut off_remote: Vec<&str> = Vec::new();
@@ -173,7 +186,9 @@ async fn pin_findings(
         if named && resolved {
             continue;
         }
-        let standing = pin_standing(repo, commit.as_str(), remotes && !resolved).await?;
+        let standing = standings
+            .of(repo, commit.as_str(), remotes && !resolved)
+            .await?;
         if !named && standing != PinStanding::MissingCommit {
             unpinned.push(id);
         }

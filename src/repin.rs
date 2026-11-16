@@ -7,7 +7,7 @@ use crate::git::BranchTip;
 use crate::ids;
 use crate::locate::{Status, locate_entry};
 use crate::lock::with_entry_lock;
-use crate::refs::{PinStanding, has_remote_branches, pin_ref, pin_standing};
+use crate::refs::{PinStanding, RemoteStanding, has_remote_branches, pin_ref, pin_standing};
 use crate::repo::Repo;
 use crate::resolve::resolve_location;
 use crate::schema::Entry;
@@ -84,7 +84,11 @@ async fn same_content(repo: &Repo, base: &str, locations: &[Location]) -> Result
 pub async fn choose_pin(repo: &Repo, locations: &[Location]) -> Result<Pin, Error> {
     let head = repo.git.head_sha().await?;
     let remotes = repo.git.remote_tips().await?;
-    if remotes.is_empty() || repo.git.on_remote_branch(&head).await? {
+    if remotes.is_empty()
+        || !RemoteStanding::classify(repo, [head.as_str()], true)
+            .await?
+            .is_off_remote(&head)
+    {
         return Ok(Pin {
             sha: head,
             off_remote: false,
@@ -233,18 +237,27 @@ fn edit_command(id: &str, locations: &[Location]) -> String {
 
 async fn candidates(repo: &Repo) -> Result<Vec<String>, Error> {
     let remotes = has_remote_branches(repo).await?;
+    let open: Vec<Entry> = read_files(&repo.dir)
+        .await
+        .into_iter()
+        .filter_map(|file| file.outcome.ok())
+        .filter(|entry| {
+            entry.resolution.is_none()
+                && !entry.locations.is_empty()
+                && entry.added_at_commit.is_full()
+        })
+        .collect();
+    let standings = RemoteStanding::classify(
+        repo,
+        open.iter().map(|entry| entry.added_at_commit.as_str()),
+        remotes,
+    )
+    .await?;
     let mut found = Vec::new();
-    for file in read_files(&repo.dir).await {
-        let Ok(entry) = file.outcome else {
-            continue;
-        };
-        if entry.resolution.is_some()
-            || entry.locations.is_empty()
-            || !entry.added_at_commit.is_full()
-        {
-            continue;
-        }
-        let standing = pin_standing(repo, entry.added_at_commit.as_str(), remotes).await?;
+    for entry in open {
+        let standing = standings
+            .of(repo, entry.added_at_commit.as_str(), remotes)
+            .await?;
         if standing != PinStanding::Settled {
             found.push(entry.id.to_string());
         }

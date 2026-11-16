@@ -88,14 +88,71 @@ pub async fn has_remote_branches(repo: &Repo) -> Result<bool, Error> {
     Ok(!repo.git.remote_tips().await?.is_empty())
 }
 
-pub async fn pin_standing(repo: &Repo, commit: &str, remotes: bool) -> Result<PinStanding, Error> {
-    if !repo.git.commit_exists(commit).await? {
-        Ok(PinStanding::MissingCommit)
-    } else if remotes && !repo.git.on_remote_branch(commit).await? {
-        Ok(PinStanding::OffRemote)
-    } else {
-        Ok(PinStanding::Settled)
+#[derive(Debug, Default)]
+pub struct RemoteStanding {
+    off_remote: HashSet<String>,
+}
+
+impl RemoteStanding {
+    pub async fn classify<'a>(
+        repo: &Repo,
+        commits: impl IntoIterator<Item = &'a str>,
+        remotes: bool,
+    ) -> Result<Self, Error> {
+        if !remotes {
+            return Ok(Self::default());
+        }
+        let mut seen = HashSet::new();
+        let mut present: Vec<(&str, String)> = Vec::new();
+        for commit in commits {
+            if !seen.insert(commit) || !repo.git.commit_exists(commit).await? {
+                continue;
+            }
+            let full = if is_full_commit(commit) {
+                Some(commit.to_owned())
+            } else {
+                repo.git.commit_of(commit).await?
+            };
+            present.extend(full.map(|full| (commit, full)));
+        }
+        let mut distinct = HashSet::new();
+        let batch: Vec<&str> = present
+            .iter()
+            .map(|(_, full)| full.as_str())
+            .filter(|full| distinct.insert(*full))
+            .collect();
+        if batch.is_empty() {
+            return Ok(Self::default());
+        }
+        let off = repo.git.commits_off_remote(&batch).await?;
+        let off_remote = present
+            .into_iter()
+            .filter(|(_, full)| off.contains(full))
+            .map(|(commit, _)| commit.to_owned())
+            .collect();
+        Ok(Self { off_remote })
     }
+
+    pub fn is_off_remote(&self, commit: &str) -> bool {
+        self.off_remote.contains(commit)
+    }
+
+    pub async fn of(&self, repo: &Repo, commit: &str, remotes: bool) -> Result<PinStanding, Error> {
+        if !repo.git.commit_exists(commit).await? {
+            Ok(PinStanding::MissingCommit)
+        } else if remotes && self.is_off_remote(commit) {
+            Ok(PinStanding::OffRemote)
+        } else {
+            Ok(PinStanding::Settled)
+        }
+    }
+}
+
+pub async fn pin_standing(repo: &Repo, commit: &str, remotes: bool) -> Result<PinStanding, Error> {
+    RemoteStanding::classify(repo, [commit], remotes)
+        .await?
+        .of(repo, commit, remotes)
+        .await
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
