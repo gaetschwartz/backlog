@@ -388,6 +388,9 @@ impl Git {
     }
 
     pub async fn object_id(&self, spec: &str) -> Result<Option<String>, GitError> {
+        if let Some(Some(id)) = self.batch.object_id(spec).await {
+            return Ok(Some(id));
+        }
         let output = self
             .run(&["rev-parse", "--verify", "--quiet", spec])
             .await?;

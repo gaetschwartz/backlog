@@ -40,6 +40,7 @@ enum Slot {
 }
 
 struct Header {
+    id: Option<String>,
     kind: Option<String>,
     size: usize,
 }
@@ -79,6 +80,7 @@ fn parse_header(line: &str) -> io::Result<Header> {
         .ok_or_else(|| bad_data("unexpected batch reply"))?;
     if last == "missing" {
         return Ok(Header {
+            id: None,
             kind: None,
             size: 0,
         });
@@ -89,10 +91,11 @@ fn parse_header(line: &str) -> io::Result<Header> {
     let size = last
         .parse::<usize>()
         .map_err(|_| bad_data("unexpected batch reply"))?;
-    let (_, kind) = rest
+    let (id, kind) = rest
         .rsplit_once(' ')
         .ok_or_else(|| bad_data("unexpected batch reply"))?;
     Ok(Header {
+        id: Some(id.to_owned()),
         kind: Some(kind.to_owned()),
         size,
     })
@@ -202,6 +205,12 @@ impl Batch {
         Some(header.kind)
     }
 
+    pub async fn object_id(&self, spec: &str) -> Option<Option<String>> {
+        let mut lane = self.check.lock().await;
+        let (header, _) = lane.ask(&self.root, spec, false).await?;
+        Some(header.id)
+    }
+
     pub async fn blob(&self, spec: &str) -> Option<String> {
         let mut lane = self.blob.lock().await;
         if let Some(Some(text)) = lane.cache.get(spec) {
@@ -265,6 +274,24 @@ mod tests {
             batch.object_type(&format!("{absent}^{{commit}}")).await,
             Some(None)
         );
+    }
+
+    #[tokio::test]
+    async fn reports_object_ids_and_missing_objects() {
+        let (_dir, batch, sha) = fixture();
+        let blob = git(
+            std::path::Path::new(batch.root.as_str()),
+            &["rev-parse", &format!("{sha}:a.txt")],
+        );
+        assert_eq!(
+            batch.object_id(&format!("{sha}:a.txt")).await,
+            Some(Some(blob))
+        );
+        assert_eq!(
+            batch.object_id(&format!("{sha}:nope.txt")).await,
+            Some(None)
+        );
+        assert_eq!(batch.object_id("a\nb").await, None);
     }
 
     #[tokio::test]

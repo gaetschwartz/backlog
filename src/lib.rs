@@ -24,6 +24,7 @@ pub mod migrate;
 pub mod net;
 pub mod ops;
 pub mod pathspec;
+pub mod pin_context;
 pub mod plural;
 pub mod query;
 pub mod refs;

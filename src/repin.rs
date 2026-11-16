@@ -1,20 +1,16 @@
-use std::collections::HashSet;
-
 use crate::config::Config;
 use crate::entry::{CommitSha, Location, SHORT_SHA};
 use crate::error::Error;
-use crate::git::BranchTip;
 use crate::ids;
 use crate::locate::{Status, locate_entry};
 use crate::lock::with_entry_lock;
+use crate::pin_context::PinContext;
 use crate::refs::{PinStanding, RemoteStanding, has_remote_branches, pin_ref, pin_standing};
 use crate::repo::Repo;
 use crate::resolve::resolve_location;
 use crate::schema::Entry;
 use crate::store::{find_entry, read_files, write_entry};
 use crate::theming::{Role, Themed};
-
-const ORIGIN_HEAD: &str = "refs/remotes/origin/HEAD";
 
 fn short(sha: &str) -> &str {
     sha.get(..SHORT_SHA).unwrap_or(sha)
@@ -40,72 +36,8 @@ fn off_remote_note(sha: &str) -> String {
     )
 }
 
-async fn remote_base(
-    repo: &Repo,
-    head: &str,
-    remotes: &[BranchTip],
-) -> Result<Option<String>, Error> {
-    let mut candidates: Vec<String> = Vec::new();
-    candidates.extend(repo.git.upstream_of_head().await?);
-    candidates.extend(repo.git.symbolic_target(ORIGIN_HEAD).await?);
-    candidates.extend(remotes.iter().map(|tip| tip.name.clone()));
-    for candidate in candidates {
-        let Some(tip) = repo.git.commit_of(&candidate).await? else {
-            continue;
-        };
-        if let Some(base) = repo.git.merge_base(head, &tip).await? {
-            return Ok(Some(base));
-        }
-    }
-    Ok(None)
-}
-
-async fn same_content(repo: &Repo, base: &str, locations: &[Location]) -> Result<bool, Error> {
-    let mut seen = HashSet::new();
-    for location in locations {
-        if !seen.insert(location.path.as_str()) {
-            continue;
-        }
-        let there = repo
-            .git
-            .object_id(&format!("{base}:{}", location.path))
-            .await?;
-        let here = repo
-            .git
-            .object_id(&format!("HEAD:{}", location.path))
-            .await?;
-        if there.is_none() || there != here {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 pub async fn choose_pin(repo: &Repo, locations: &[Location]) -> Result<Pin, Error> {
-    let head = repo.git.head_sha().await?;
-    let remotes = repo.git.remote_tips().await?;
-    if remotes.is_empty()
-        || !RemoteStanding::classify(repo, [head.as_str()], true)
-            .await?
-            .is_off_remote(&head)
-    {
-        return Ok(Pin {
-            sha: head,
-            off_remote: false,
-        });
-    }
-    if let Some(base) = remote_base(repo, &head, &remotes).await?
-        && same_content(repo, &base, locations).await?
-    {
-        return Ok(Pin {
-            sha: base,
-            off_remote: false,
-        });
-    }
-    Ok(Pin {
-        sha: head,
-        off_remote: true,
-    })
+    PinContext::new(repo).choose(locations).await
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,9 +208,11 @@ pub async fn repin_entries(
     } else {
         candidates(repo).await?
     };
+    let pins = PinContext::new(repo);
     let mut reports = Vec::with_capacity(targets.len());
     for id in targets {
-        let result = with_entry_lock(repo, &id, repin_locked(repo, &id, dry, explicit)).await;
+        let result =
+            with_entry_lock(repo, &id, repin_locked(repo, &pins, &id, dry, explicit)).await;
         reports.push(RepinReport { id, result });
     }
     Ok(reports)
@@ -286,6 +220,7 @@ pub async fn repin_entries(
 
 async fn repin_locked(
     repo: &Repo,
+    pins: &PinContext<'_>,
     id: &str,
     dry: bool,
     explicit: bool,
@@ -318,7 +253,7 @@ async fn repin_locked(
         }
         PinStanding::Settled | PinStanding::OffRemote => {}
     }
-    if choose_pin(repo, &entry.locations).await?.off_remote {
+    if pins.choose(&entry.locations).await?.off_remote {
         return Ok(RepinOutcome::NotYet);
     }
     let translation = locate_entry(repo, &entry).await?;
@@ -336,7 +271,7 @@ async fn repin_locked(
         .iter()
         .map(|t| t.new.clone().unwrap_or_else(|| t.old.clone()))
         .collect();
-    let pin = choose_pin(repo, &locations).await?;
+    let pin = pins.choose(&locations).await?;
     if pin.off_remote {
         return Ok(RepinOutcome::NotYet);
     }

@@ -15,10 +15,10 @@ use crate::git::PinRef;
 use crate::init::Feature;
 use crate::init::git_hook;
 use crate::init::refresh::{self, FileStatus};
+use crate::pin_context::PinContext;
 use crate::refs::{
     PinStanding, RemoteStanding, has_remote_branches, legacy_refs, pinned_ids, pins_held_elsewhere,
 };
-use crate::repin::choose_pin;
 use crate::repo::Repo;
 use crate::resolve::resolve_location;
 use crate::schema::{Entry, LATEST};
@@ -175,6 +175,7 @@ async fn pin_findings(
     let mut unpinned: Vec<&str> = Vec::new();
     let mut missing: Vec<&str> = Vec::new();
     let mut off_remote: Vec<&str> = Vec::new();
+    let pins = PinContext::new(repo);
     for entry in entries {
         let commit = &entry.added_at_commit;
         if entry.locations.is_empty() || !commit.is_full() {
@@ -198,7 +199,7 @@ async fn pin_findings(
         match standing {
             PinStanding::MissingCommit => missing.push(id),
             PinStanding::OffRemote => {
-                if !choose_pin(repo, &entry.locations).await?.off_remote {
+                if !pins.choose(&entry.locations).await?.off_remote {
                     off_remote.push(id);
                 }
             }
