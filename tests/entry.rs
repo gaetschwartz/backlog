@@ -1,4 +1,4 @@
-use backlog::entry::{CommitSha, EntryId, Location};
+use backlog::entry::{CommitSha, EntryId, IdSet, Location};
 use backlog::query::{DEFAULT_SORT, SortField, parse_priorities, parse_sort, resolve_time};
 use backlog::schema::v1::EntryV1;
 use backlog::schema::{Entry, LATEST, Resolution, Validation};
@@ -123,7 +123,7 @@ fn validation_reports_each_defect() {
         start: Some(5),
         end: Some(2),
     }];
-    let known = [EntryId::new("a1b2c3")];
+    let known: IdSet = [EntryId::new("a1b2c3")].into_iter().collect();
     let vocabulary = Vocabulary::from_names(["ui".to_owned()]);
     let problems = entry.clone().sealed().validate(&Validation {
         vocabulary: Some(&vocabulary),

@@ -9,7 +9,7 @@ use crate::config::Config;
 use crate::conflict;
 use crate::deps::find_cycles;
 use crate::dir::{CONFIG_FILE, ENTRY_EXTENSION};
-use crate::entry::{EntryId, entry_ref, id_ref};
+use crate::entry::{EntryId, IdSet, entry_ref, id_ref};
 use crate::error::{Error, MIGRATE_HINT};
 use crate::git::PinRef;
 use crate::init::Feature;
@@ -56,7 +56,7 @@ impl Finding {
 pub struct EntryContext<'a> {
     pub config: &'a Config,
     pub scope: &'a Scope,
-    pub ids: &'a [EntryId],
+    pub ids: &'a IdSet,
     pub ignore_seal: bool,
 }
 
@@ -155,6 +155,10 @@ async fn pin_findings(
         }
     }
     let remotes = has_remote_branches(repo).await?;
+    let named_pins: HashSet<(&str, &str)> = refs
+        .iter()
+        .filter_map(|r| Some((r.id.as_str(), r.commit.as_deref()?)))
+        .collect();
     let mut unpinned: Vec<&str> = Vec::new();
     let mut missing: Vec<&str> = Vec::new();
     let mut off_remote: Vec<&str> = Vec::new();
@@ -164,9 +168,7 @@ async fn pin_findings(
             continue;
         }
         let id = entry.id.as_str();
-        let named = refs
-            .iter()
-            .any(|r| r.id == id && r.commit.as_deref() == Some(commit.as_str()));
+        let named = named_pins.contains(&(id, commit.as_str()));
         let resolved = entry.resolution.is_some();
         if named && resolved {
             continue;
@@ -250,7 +252,7 @@ struct Sources {
     files: Vec<FileEntry>,
     strays: Vec<String>,
     symlinks: Vec<String>,
-    deleted: Vec<String>,
+    deleted: HashSet<String>,
 }
 
 async fn staged_sources(repo: &Repo) -> Result<Sources, Error> {
@@ -315,7 +317,7 @@ async fn worktree_sources(repo: &Repo) -> Result<Sources, Error> {
         files: read_files(&repo.dir).await,
         strays: stray_files(&repo.dir),
         symlinks: symlinked_files(&repo.dir),
-        deleted: Vec::new(),
+        deleted: HashSet::new(),
     })
 }
 
@@ -484,7 +486,7 @@ async fn gather(repo: &Repo, sources: Sources, staged: bool) -> Result<Vec<Findi
         .filter(|r| r.commit.is_some())
         .cloned()
         .collect();
-    let stems: Vec<String> = sources
+    let stems: HashSet<String> = sources
         .files
         .iter()
         .map(|f| stem_of(&f.file).to_owned())
@@ -526,13 +528,14 @@ async fn gather(repo: &Repo, sources: Sources, staged: bool) -> Result<Vec<Findi
         .collect();
     let config = sources.config.clone();
     let scope = Arc::new(Scope::new(&config));
-    let shared_ids = ids.clone();
+    let shared_ids: Arc<IdSet> = Arc::new(ids.iter().cloned().collect());
+    let config = Arc::new(config);
     let repo_owned = repo.clone();
     let results = map_concurrent(parsed, GIT_CONCURRENCY, move |(file, entry)| {
         let repo = repo_owned.clone();
         let config = config.clone();
         let scope = scope.clone();
-        let ids = shared_ids.clone();
+        let ids = Arc::clone(&shared_ids);
         async move {
             let context = EntryContext {
                 config: &config,

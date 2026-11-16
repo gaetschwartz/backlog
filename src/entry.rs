@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::LazyLock;
 
@@ -48,6 +49,21 @@ impl fmt::Display for EntryId {
 impl AsRef<str> for EntryId {
     fn as_ref(&self) -> &str {
         &self.0
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IdSet(HashSet<EntryId>);
+
+impl IdSet {
+    pub fn contains(&self, id: &EntryId) -> bool {
+        self.0.contains(id)
+    }
+}
+
+impl FromIterator<EntryId> for IdSet {
+    fn from_iter<I: IntoIterator<Item = EntryId>>(iter: I) -> Self {
+        Self(iter.into_iter().collect())
     }
 }
 

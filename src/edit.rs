@@ -3,7 +3,7 @@ use camino::Utf8PathBuf;
 use crate::check::{EntryContext, Level, entry_findings};
 use crate::config::Config;
 use crate::deps::{cycle_problems, cycle_through};
-use crate::entry::{CommitSha, EntryId, Location};
+use crate::entry::{CommitSha, EntryId, IdSet, Location};
 use crate::error::Error;
 use crate::ids;
 use crate::lock::with_entry_lock;
@@ -107,7 +107,7 @@ async fn edit_locked(repo: &Repo, id: &str, changes: &Changes) -> Result<Edited,
         edited.added_at_commit = CommitSha::new(head.sha.clone());
     }
     let others = read_all(&repo.dir).await?;
-    let ids: Vec<EntryId> = others.iter().map(|e| e.id.clone()).collect();
+    let ids: IdSet = others.iter().map(|e| e.id.clone()).collect();
     let options = config.validation(Some(&ids), false);
     let sealed = edited.sealed();
     let mut problems = sealed.validate(&options);
@@ -216,7 +216,7 @@ async fn adopt_locked(repo: &Repo, id: &str) -> Result<Adopted, Error> {
         .into_iter()
         .filter_map(|f| f.outcome.ok())
         .collect();
-    let ids: Vec<EntryId> = others.iter().map(|e| e.id.clone()).collect();
+    let ids: IdSet = others.iter().map(|e| e.id.clone()).collect();
     let refs = repo.git.pin_refs().await?;
     let scope = Scope::new(&config);
     let context = EntryContext {

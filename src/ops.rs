@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::deps::dependents_of;
 use crate::display::EntryLine;
 use crate::duplicates::{find_duplicate, overlap_notes};
-use crate::entry::{CommitSha, EntryId, Location};
+use crate::entry::{CommitSha, EntryId, IdSet, Location};
 use crate::error::Error;
 use crate::ids;
 use crate::lock::with_entry_lock;
@@ -125,7 +125,7 @@ pub async fn create_entry(repo: &Repo, new: &NewEntry<'_>) -> Result<Created, Er
     if tags.len() < config.tags_required {
         return Err(missing_tags(&config, tags.len()));
     }
-    let ids: Vec<EntryId> = existing.iter().map(|e| e.id.clone()).collect();
+    let ids: IdSet = existing.iter().map(|e| e.id.clone()).collect();
     let mut taken: HashSet<String> = entry_ids_on_disk(&repo.dir).into_iter().collect();
     taken.extend(pinned_ids(&repo.git.pin_refs().await?));
     let id = new_id(&taken)?;

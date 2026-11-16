@@ -2,7 +2,7 @@ use camino::Utf8Path;
 use serde::{Deserialize, Serialize};
 
 use crate::dir::CONFIG_FILE;
-use crate::entry::EntryId;
+use crate::entry::IdSet;
 use crate::error::Error;
 use crate::schema::Validation;
 use crate::version::Version;
@@ -116,11 +116,7 @@ impl Config {
     }
 
     /// Structural validation: tag membership in the closed set is not checked.
-    pub fn validation<'a>(
-        &'a self,
-        ids: Option<&'a [EntryId]>,
-        ignore_seal: bool,
-    ) -> Validation<'a> {
+    pub fn validation<'a>(&'a self, ids: Option<&'a IdSet>, ignore_seal: bool) -> Validation<'a> {
         Validation {
             vocabulary: None,
             tags_required: self.tags_required,
@@ -132,7 +128,7 @@ impl Config {
     /// Structural validation that also holds every tag to the closed set.
     pub fn strict_validation<'a>(
         &'a self,
-        ids: Option<&'a [EntryId]>,
+        ids: Option<&'a IdSet>,
         ignore_seal: bool,
     ) -> Validation<'a> {
         Validation {

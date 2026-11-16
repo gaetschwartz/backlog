@@ -3,7 +3,7 @@ use camino::Utf8Path;
 use super::rewire;
 use crate::config::{Config, Install};
 use crate::dir::CONFIG_FILE;
-use crate::entry::EntryId;
+use crate::entry::IdSet;
 use crate::error::Error;
 use crate::refs::{RepairStatus, convert_flat_refs, repair_refs};
 use crate::repo::Repo;
@@ -128,7 +128,7 @@ async fn plan(dir: &Utf8Path) -> Result<Plan, Error> {
             Err(found) => problems.extend(found.into_iter().map(|p| format!("{name}: {p}"))),
         }
     }
-    let ids: Vec<EntryId> = entries.iter().map(|(_, e)| e.id.clone()).collect();
+    let ids: IdSet = entries.iter().map(|(_, e)| e.id.clone()).collect();
     for (stem, entry) in &entries {
         let options = Validation {
             vocabulary: vocabulary.as_ref(),

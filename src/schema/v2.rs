@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 
 use super::LATEST;
 use crate::entry::{
-    COMMIT_PATTERN, CommitSha, EntryId, ID_PATTERN, Location, PRIORITY_MAX, PRIORITY_MIN,
+    COMMIT_PATTERN, CommitSha, EntryId, ID_PATTERN, IdSet, Location, PRIORITY_MAX, PRIORITY_MIN,
     SEAL_SHAPE, hex,
 };
 use crate::error::SEAL_GUIDANCE;
@@ -166,7 +166,7 @@ struct Sealed<'a> {
 pub struct Validation<'a> {
     pub vocabulary: Option<&'a Vocabulary>,
     pub tags_required: usize,
-    pub ids: Option<&'a [EntryId]>,
+    pub ids: Option<&'a IdSet>,
     pub ignore_seal: bool,
 }
 
