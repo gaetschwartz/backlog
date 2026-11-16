@@ -16,10 +16,17 @@ use flate2::write::GzEncoder;
 use jiff::Timestamp;
 use tempfile::{Builder, TempDir};
 
-const FORMAT_VERSION: u32 = 2;
+const FORMAT_VERSION: u32 = 3;
 const ARCHIVE_COMPRESSION: Compression = Compression::fast();
 const SOURCE_FILES: usize = 20;
 const SOURCE_LINES: usize = 200;
+const ENTRIES_PER_COMMIT: usize = 20;
+const MIN_COMMITS: usize = 2;
+const MIN_COMMITS_WITH_ENTRIES: usize = 10;
+const FILES_PER_COMMIT: usize = 2;
+const COMMIT_SPACING_SECONDS: i64 = 3_600;
+const BEHIND_TENTHS: usize = 7;
+const BLOCKED_EVERY: usize = 5;
 const RESOLVED_EVERY_OTHER: f64 = 0.5;
 const FIRST_ADDED: i64 = 1_793_000_000;
 const COMMIT_DATE: &str = "2026-11-05T07:00:00Z";
@@ -66,6 +73,7 @@ const CLOSINGS: [&str; 8] = [
 pub enum Remotes {
     Absent,
     Present,
+    Behind,
 }
 
 pub struct Sandbox {
@@ -166,6 +174,15 @@ impl Sandbox {
             .write_all(input.as_bytes())
             .unwrap_or_else(|error| panic!("`git {}` rejected its input: {error}", args.join(" ")));
         checked(&label("git", args), child.wait_with_output());
+    }
+
+    fn git_dated(&self, dir: &Path, args: &[&str], date: &str) -> String {
+        let mut command = self.git_command(dir, args);
+        command
+            .env("GIT_AUTHOR_DATE", date)
+            .env("GIT_COMMITTER_DATE", date);
+        let output = checked(&label("git", args), command.output());
+        String::from_utf8_lossy(&output.stdout).into_owned()
     }
 
     pub fn backlog_command(&self, dir: &Path, args: &[&str]) -> Command {
@@ -274,21 +291,62 @@ fn timestamp(seconds: i64) -> Timestamp {
     Timestamp::from_second(seconds).expect("fixture timestamp is in range")
 }
 
-fn entry_text(index: usize, source_sha: &str) -> String {
+fn source_commits(entries: usize) -> usize {
+    if entries == 0 {
+        MIN_COMMITS
+    } else {
+        MIN_COMMITS_WITH_ENTRIES.max(entries / ENTRIES_PER_COMMIT)
+    }
+}
+
+fn commit_of_entry(index: usize, entries: usize) -> usize {
+    index * source_commits(entries) / entries
+}
+
+fn behind_commit(commits: usize) -> usize {
+    (commits - 1) * BEHIND_TENTHS / 10
+}
+
+fn commit_date(step: usize) -> String {
+    let base: Timestamp = COMMIT_DATE.parse().expect("the commit date parses");
+    timestamp(base.as_second() + step as i64 * COMMIT_SPACING_SECONDS).to_string()
+}
+
+fn touched_files(step: usize) -> impl Iterator<Item = usize> {
+    (0..FILES_PER_COMMIT).map(move |slot| (step * step + slot) % SOURCE_FILES)
+}
+
+fn blockers(index: usize) -> Vec<EntryId> {
+    if index % BLOCKED_EVERY != BLOCKED_EVERY - 2 {
+        return Vec::new();
+    }
+    let mixed = index as u64 * ID_MULTIPLIER;
+    let first = (mixed % index as u64) as usize;
+    let mut chosen = vec![first];
+    if (index / BLOCKED_EVERY).is_multiple_of(2) {
+        let skip = 1 + (mixed / 7) as usize % (index - 1);
+        chosen.push((first + skip) % index);
+    }
+    let mut ids: Vec<String> = chosen.into_iter().map(entry_id).collect();
+    ids.sort();
+    ids.into_iter().map(EntryId::new).collect()
+}
+
+fn entry_text(index: usize, added_sha: &str, resolved_sha: &str) -> String {
     let resolution = is_resolved(index).then(|| Resolution {
         resolved: timestamp(FIRST_ADDED + 86_400 + index as i64),
-        resolved_at_commit: CommitSha::new(source_sha),
+        resolved_at_commit: CommitSha::new(resolved_sha),
         note: (index % 4 == 1).then(|| "Fixed in a follow-up change.".to_owned()),
     });
     let entry = Entry {
         schema: LATEST,
         id: EntryId::new(entry_id(index)),
         added: timestamp(FIRST_ADDED + index as i64),
-        added_at_commit: CommitSha::new(source_sha),
+        added_at_commit: CommitSha::new(added_sha),
         tags: tags(index),
         priority: 1 + (index % 5) as i64,
         note: note(index),
-        blocked_by: Vec::new(),
+        blocked_by: blockers(index),
         seal: String::new(),
         locations: locations(index),
         resolution,
@@ -345,25 +403,42 @@ fn generate(sandbox: &Sandbox, entries: usize, archive: &Path) {
     for file in 0..SOURCE_FILES {
         write_file(&repo.join(source_path(file)), &source_text(file));
     }
-    sandbox.git(&repo, &["add", "-A"]);
-    sandbox.git(&repo, &["commit", "-q", "-m", "add sources"]);
-    let source_sha = sandbox.git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+    let commits = source_commits(entries);
+    let mut shas: Vec<String> = Vec::with_capacity(commits);
+    for step in 0..commits {
+        if step > 0 {
+            for file in touched_files(step) {
+                append_line(&repo.join(source_path(file)), file, step);
+            }
+        }
+        sandbox.git(&repo, &["add", "-A"]);
+        sandbox.git_dated(
+            &repo,
+            &["commit", "-q", "-m", &format!("change sources {step}")],
+            &commit_date(step),
+        );
+        shas.push(sandbox.git(&repo, &["rev-parse", "HEAD"]).trim().to_owned());
+    }
     let backlog = repo.join("backlog");
     write_file(&backlog.join(".config.toml"), &config_text());
     let mut refs = String::new();
     for index in 0..entries {
         let id = entry_id(index);
+        let added = &shas[commit_of_entry(index, entries)];
+        let resolved = &shas[(commit_of_entry(index, entries) + 1).min(commits - 1)];
         write_file(
             &backlog.join(format!("{id}.toml")),
-            &entry_text(index, &source_sha),
+            &entry_text(index, added, resolved),
         );
-        refs.push_str(&format!(
-            "create refs/backlog/{id}/{source_sha} {source_sha}\n"
-        ));
+        refs.push_str(&format!("create refs/backlog/{id}/{added} {added}\n"));
     }
     sandbox.git_with_input(&repo, &["update-ref", "--stdin"], &refs);
     sandbox.git(&repo, &["add", "backlog"]);
-    sandbox.git(&repo, &["commit", "-q", "-m", "add the backlog"]);
+    sandbox.git_dated(
+        &repo,
+        &["commit", "-q", "-m", "add the backlog"],
+        &commit_date(commits),
+    );
     sandbox.git(&repo, &["repack", "-q", "-a", "-d"]);
     let head = sandbox.git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
     sandbox.git(&repo, &["update-ref", REMOTE_REF, &head]);
@@ -383,6 +458,18 @@ fn generate(sandbox: &Sandbox, entries: usize, archive: &Path) {
         fs::metadata(archive).map(|meta| meta.len()).unwrap_or(0),
         started.elapsed()
     );
+}
+
+fn append_line(path: &Path, file: usize, step: usize) {
+    let mut handle = fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap_or_else(|error| panic!("open {}: {error}", path.display()));
+    writeln!(
+        handle,
+        "pub fn patch_{file:02}_{step:04}(input: u64) -> u64 {{ input.wrapping_add({step}) }}"
+    )
+    .unwrap_or_else(|error| panic!("append to {}: {error}", path.display()));
 }
 
 fn pack(repo: &Path, archive: &Path) {
@@ -410,7 +497,7 @@ pub struct Workspace {
     dir: TempDir,
     pub entries: usize,
     pub ids: Vec<String>,
-    pub pin: String,
+    commits: Vec<String>,
     head: String,
     remotes: Cell<Remotes>,
 }
@@ -428,8 +515,16 @@ impl Workspace {
         self.backlog_dir().join(format!("{id}.toml"))
     }
 
-    pub fn pin_ref(&self, id: &str) -> String {
-        format!("refs/backlog/{id}/{}", self.pin)
+    fn pin_commit(&self, index: usize) -> &str {
+        &self.commits[commit_of_entry(index, self.entries)]
+    }
+
+    pub fn pin_ref(&self, index: usize) -> String {
+        format!(
+            "refs/backlog/{}/{}",
+            self.ids[index],
+            self.pin_commit(index)
+        )
     }
 
     pub fn set_remotes(&self, sandbox: &Sandbox, remotes: Remotes) {
@@ -439,6 +534,10 @@ impl Workspace {
         match remotes {
             Remotes::Present => {
                 sandbox.git(self.path(), &["update-ref", REMOTE_REF, &self.head]);
+            }
+            Remotes::Behind => {
+                let tip = &self.commits[behind_commit(self.commits.len())];
+                sandbox.git(self.path(), &["update-ref", REMOTE_REF, tip]);
             }
             Remotes::Absent => {
                 sandbox.git(self.path(), &["update-ref", "-d", REMOTE_REF]);
@@ -479,10 +578,14 @@ impl Workspace {
             .unwrap_or_else(|error| panic!("remove the created entry {id}: {error}"));
     }
 
-    pub fn restore(&self, sandbox: &Sandbox, id: &str, text: &[u8]) {
+    pub fn restore(&self, sandbox: &Sandbox, index: usize, text: &[u8]) {
+        let id = &self.ids[index];
         fs::write(self.entry_file(id), text)
             .unwrap_or_else(|error| panic!("restore entry {id}: {error}"));
-        sandbox.git(self.path(), &["update-ref", &self.pin_ref(id), &self.pin]);
+        sandbox.git(
+            self.path(),
+            &["update-ref", &self.pin_ref(index), self.pin_commit(index)],
+        );
     }
 }
 
@@ -526,12 +629,21 @@ impl Fixtures {
         let git = |args: &[&str]| self.sandbox.git(dir.path(), args);
         git(&["update-index", "-q", "--refresh"]);
         let head = git(&["rev-parse", "HEAD"]).trim().to_owned();
-        let pin = git(&["rev-parse", "HEAD~1"]).trim().to_owned();
+        let mut commits: Vec<String> = git(&["rev-list", "--reverse", "--first-parent", "HEAD"])
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        commits.pop();
+        assert_eq!(
+            commits.len(),
+            source_commits(entries),
+            "the fixture holds an unexpected number of source commits"
+        );
         Workspace {
             dir,
             entries,
             ids: (0..entries).map(entry_id).collect(),
-            pin,
+            commits,
             head,
             remotes: Cell::new(Remotes::Present),
         }
@@ -571,7 +683,7 @@ impl Fixtures {
             records.len(),
             workspace.entries
         );
-        for remotes in [Remotes::Present, Remotes::Absent] {
+        for remotes in [Remotes::Present, Remotes::Behind, Remotes::Absent] {
             workspace.set_remotes(&self.sandbox, remotes);
             let started = Instant::now();
             let report = self.sandbox.backlog(dir, &["check", "-r"]);
@@ -591,6 +703,14 @@ impl Fixtures {
                 started.elapsed(),
                 findings.len()
             );
+            for finding in &findings {
+                let message = finding["message"].as_str().unwrap_or_default();
+                let shown: String = message.chars().take(160).collect();
+                eprintln!(
+                    "fixture {}:   {} {shown}",
+                    workspace.entries, finding["level"]
+                );
+            }
         }
         workspace.set_remotes(&self.sandbox, Remotes::Present);
     }

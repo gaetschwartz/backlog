@@ -11,11 +11,8 @@ use criterion::{
 };
 use fixture::{Fixtures, Remotes, Sandbox};
 
-const EMPTY: usize = 0;
-const SMALL: usize = 100;
-const BIG: usize = 1_000;
-const SIZES: [usize; 3] = [EMPTY, SMALL, BIG];
-const REMOVABLE_SIZES: [usize; 2] = [SMALL, BIG];
+const DEFAULT_SIZES: [usize; 3] = [0, 100, 1_000];
+const SIZES_VARIABLE: &str = "BACKLOG_BENCH_SIZES";
 const REMOVE_MANY: usize = 100;
 const SAMPLES: usize = 10;
 const WARM_UP: Duration = Duration::from_millis(300);
@@ -31,7 +28,7 @@ struct Scenario {
     args: &'static [&'static str],
 }
 
-const CHECKS: [Scenario; 3] = [
+const CHECKS: [Scenario; 5] = [
     Scenario {
         name: "no_remotes",
         remotes: Remotes::Absent,
@@ -45,6 +42,16 @@ const CHECKS: [Scenario; 3] = [
     Scenario {
         name: "staged_remotes",
         remotes: Remotes::Present,
+        args: &["check", "--staged"],
+    },
+    Scenario {
+        name: "remotes_behind",
+        remotes: Remotes::Behind,
+        args: &["check"],
+    },
+    Scenario {
+        name: "staged_remotes_behind",
+        remotes: Remotes::Behind,
         args: &["check", "--staged"],
     },
 ];
@@ -66,6 +73,20 @@ const LISTS: [Scenario; 3] = [
         args: &["list", "--all"],
     },
 ];
+
+fn sizes() -> Vec<usize> {
+    let Some(text) = std::env::var_os(SIZES_VARIABLE) else {
+        return DEFAULT_SIZES.to_vec();
+    };
+    let text = text.to_string_lossy();
+    text.split(',')
+        .map(|part| {
+            part.trim()
+                .parse()
+                .unwrap_or_else(|error| panic!("{SIZES_VARIABLE} entry {part:?}: {error}"))
+        })
+        .collect()
+}
 
 fn slow_enabled() -> bool {
     std::env::var_os("BACKLOG_BENCH_SLOW").is_some_and(|value| value == "1")
@@ -95,7 +116,7 @@ fn repeat(sandbox: &Sandbox, dir: &Path, args: &[&str], iterations: u64) -> Dura
 
 fn read_only(c: &mut Criterion, fixtures: &Fixtures, group_name: &str, scenarios: &[Scenario]) {
     let mut group = c.benchmark_group(group_name);
-    for size in SIZES {
+    for size in sizes() {
         tune(&mut group, size);
         for scenario in scenarios {
             group.bench_with_input(BenchmarkId::new(scenario.name, size), &size, |b, &size| {
@@ -126,7 +147,7 @@ fn list(c: &mut Criterion, fixtures: &Fixtures) {
 fn create(c: &mut Criterion, fixtures: &Fixtures) {
     let counter = Cell::new(0_u64);
     let mut group = c.benchmark_group("create");
-    for size in SIZES {
+    for size in sizes() {
         tune(&mut group, size);
         group.bench_with_input(BenchmarkId::new("one", size), &size, |b, &size| {
             let workspace = fixtures.shared(size);
@@ -166,7 +187,8 @@ fn create(c: &mut Criterion, fixtures: &Fixtures) {
 
 fn remove(c: &mut Criterion, fixtures: &Fixtures) {
     let mut group = c.benchmark_group("rm");
-    for size in REMOVABLE_SIZES {
+    let removable: Vec<usize> = sizes().into_iter().filter(|&size| size > 0).collect();
+    for &size in &removable {
         tune(&mut group, size);
         group.bench_with_input(BenchmarkId::new("one", size), &size, |b, &size| {
             let workspace = fixtures.shared(size);
@@ -174,31 +196,34 @@ fn remove(c: &mut Criterion, fixtures: &Fixtures) {
             b.iter_custom(|iterations| {
                 let mut total = Duration::ZERO;
                 for _ in 0..iterations {
-                    let id = &workspace.ids[next.get() % workspace.ids.len()];
+                    let index = next.get() % workspace.ids.len();
+                    let id = &workspace.ids[index];
                     next.set(next.get() + 1);
                     let text = std::fs::read(workspace.entry_file(id))
                         .unwrap_or_else(|error| panic!("read entry {id}: {error}"));
                     let args = ["rm", id.as_str()];
                     let command = fixtures.sandbox.backlog_command(workspace.path(), &args);
                     total += fixtures.sandbox.timed(command, &args).0;
-                    workspace.restore(&fixtures.sandbox, id, &text);
+                    workspace.restore(&fixtures.sandbox, index, &text);
                 }
                 workspace.assert_entry_files(size);
                 total
             });
         });
     }
-    for size in REMOVABLE_SIZES {
+    for &size in &removable {
         tune(&mut group, size);
         group.bench_with_input(BenchmarkId::new("many", size), &size, |b, &size| {
             remove_ids(b, fixtures, size, size.min(REMOVE_MANY));
         });
     }
     if slow_enabled() {
-        tune(&mut group, BIG);
-        group.bench_with_input(BenchmarkId::new("all", BIG), &BIG, |b, &size| {
-            remove_ids(b, fixtures, size, size);
-        });
+        for &size in removable.iter().filter(|&&size| size >= SLOW_THRESHOLD) {
+            tune(&mut group, size);
+            group.bench_with_input(BenchmarkId::new("all", size), &size, |b, &size| {
+                remove_ids(b, fixtures, size, size);
+            });
+        }
     }
     group.finish();
 }
