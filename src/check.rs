@@ -53,6 +53,12 @@ impl Finding {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckDepth {
+    Full,
+    ErrorsOnly,
+}
+
 pub struct EntryContext<'a> {
     pub config: &'a Config,
     pub scope: &'a Scope,
@@ -65,6 +71,7 @@ pub async fn entry_findings(
     entry: &Entry,
     stem: &str,
     context: &EntryContext<'_>,
+    depth: CheckDepth,
 ) -> Result<Vec<(Level, String)>, Error> {
     let options = context
         .config
@@ -81,10 +88,15 @@ pub async fn entry_findings(
     if !problems.is_empty() {
         return Ok(findings);
     }
-    for violation in context.scope.violations(&entry.tags, &entry.locations) {
-        if violation.policy != OutOfScope::Allow {
-            findings.push((Level::Warning, violation.message()));
+    match depth {
+        CheckDepth::Full => {
+            for violation in context.scope.violations(&entry.tags, &entry.locations) {
+                if violation.policy != OutOfScope::Allow {
+                    findings.push((Level::Warning, violation.message()));
+                }
+            }
         }
+        CheckDepth::ErrorsOnly => {}
     }
     let commit = &entry.added_at_commit;
     if repo.git.commit_exists(commit.as_str()).await? {
@@ -132,11 +144,7 @@ fn count_entries(ids: &[&str], singular: &str, plural: &str) -> String {
     format!("{} {noun} {rest}", ids.len())
 }
 
-async fn pin_findings(
-    repo: &Repo,
-    entries: &[Entry],
-    refs: &[PinRef],
-) -> Result<Vec<Finding>, Error> {
+fn pin_ref_findings(refs: &[PinRef]) -> Vec<Finding> {
     let mut findings = Vec::new();
     for pin in refs {
         let Some(commit) = &pin.commit else {
@@ -154,6 +162,15 @@ async fn pin_findings(
             ));
         }
     }
+    findings
+}
+
+async fn pin_standing_findings(
+    repo: &Repo,
+    entries: &[Entry],
+    refs: &[PinRef],
+) -> Result<Vec<Finding>, Error> {
+    let mut findings = Vec::new();
     let remotes = has_remote_branches(repo).await?;
     let named_pins: HashSet<(&str, &str)> = refs
         .iter()
@@ -359,6 +376,14 @@ fn full_text(error: &Error) -> String {
 }
 
 pub async fn check_backlog(dir: &Utf8Path, staged: bool) -> Vec<Finding> {
+    run_check(dir, staged, CheckDepth::Full).await
+}
+
+pub async fn check_errors(dir: &Utf8Path) -> Vec<Finding> {
+    run_check(dir, false, CheckDepth::ErrorsOnly).await
+}
+
+async fn run_check(dir: &Utf8Path, staged: bool, depth: CheckDepth) -> Vec<Finding> {
     let repo = match Repo::open(dir).await {
         Ok(repo) => repo,
         Err(error) => return vec![Finding::new(Level::Error, "git", error.to_string())],
@@ -375,7 +400,7 @@ pub async fn check_backlog(dir: &Utf8Path, staged: bool) -> Vec<Finding> {
     if let Err(error) = apply_conflicts(&repo, &mut sources).await {
         return vec![Finding::new(Level::Error, "git", full_text(&error))];
     }
-    let hook = match missing_hook_finding(&repo, &sources.config).await {
+    let hook = match missing_hook_finding(&repo, &sources.config, depth).await {
         Ok(hook) => hook,
         Err(error) => Some(Finding::new(
             Level::Error,
@@ -383,7 +408,7 @@ pub async fn check_backlog(dir: &Utf8Path, staged: bool) -> Vec<Finding> {
             full_text(&error),
         )),
     };
-    match gather(&repo, sources, staged).await {
+    match gather(&repo, sources, staged, depth).await {
         Ok(mut findings) => {
             findings.extend(hook);
             findings.sort();
@@ -414,7 +439,11 @@ fn ci_environment() -> bool {
     std::env::var("CI").is_ok_and(|value| !value.is_empty())
 }
 
-async fn missing_hook_finding(repo: &Repo, config: &Config) -> Result<Option<Finding>, Error> {
+async fn missing_hook_finding(
+    repo: &Repo,
+    config: &Config,
+    depth: CheckDepth,
+) -> Result<Option<Finding>, Error> {
     if !config
         .install
         .as_ref()
@@ -426,11 +455,14 @@ async fn missing_hook_finding(repo: &Repo, config: &Config) -> Result<Option<Fin
     let hook = git_hook::hook_path(&crate::init::hooks_dir(repo.root()).await?);
     match hook.symlink_metadata() {
         Ok(_) => Ok(None),
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(Some(Finding::new(
-            Level::Warning,
-            Feature::GitHook.label(),
-            "not installed in this clone; run backlog migrate",
-        ))),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(match depth {
+            CheckDepth::Full => Some(Finding::new(
+                Level::Warning,
+                Feature::GitHook.label(),
+                "not installed in this clone; run backlog migrate",
+            )),
+            CheckDepth::ErrorsOnly => None,
+        }),
         Err(source) => Err(Error::Io { path: hook, source }),
     }
 }
@@ -495,7 +527,12 @@ async fn managed_file_findings(repo: &Repo, config: &Config) -> Vec<Finding> {
         .collect()
 }
 
-async fn gather(repo: &Repo, sources: Sources, staged: bool) -> Result<Vec<Finding>, Error> {
+async fn gather(
+    repo: &Repo,
+    sources: Sources,
+    staged: bool,
+    depth: CheckDepth,
+) -> Result<Vec<Finding>, Error> {
     let all_refs = repo.git.pin_refs().await?;
     let refs: Vec<PinRef> = all_refs
         .iter()
@@ -519,9 +556,13 @@ async fn gather(repo: &Repo, sources: Sources, staged: bool) -> Result<Vec<Findi
             findings.push(Finding::new(Level::Error, &file.file, message));
         }
     }
-    let outdated = outdated_findings(&sources);
-    findings.extend(outdated);
-    findings.extend(managed_file_findings(repo, &sources.config).await);
+    match depth {
+        CheckDepth::Full => {
+            findings.extend(outdated_findings(&sources));
+            findings.extend(managed_file_findings(repo, &sources.config).await);
+        }
+        CheckDepth::ErrorsOnly => {}
+    }
     for stray in &sources.strays {
         findings.push(Finding::new(
             Level::Error,
@@ -559,7 +600,7 @@ async fn gather(repo: &Repo, sources: Sources, staged: bool) -> Result<Vec<Findi
                 ids: &ids,
                 ignore_seal: false,
             };
-            let found = entry_findings(&repo, &entry, stem_of(&file), &context).await;
+            let found = entry_findings(&repo, &entry, stem_of(&file), &context, depth).await;
             (file, found)
         }
     })
@@ -575,8 +616,14 @@ async fn gather(repo: &Repo, sources: Sources, staged: bool) -> Result<Vec<Findi
         .iter()
         .filter_map(|f| f.outcome.as_ref().ok().cloned())
         .collect();
-    findings.extend(retired_tag_findings(&sources.config, &loaded));
-    findings.extend(pin_findings(repo, &loaded, &refs).await?);
+    findings.extend(pin_ref_findings(&refs));
+    match depth {
+        CheckDepth::Full => {
+            findings.extend(retired_tag_findings(&sources.config, &loaded));
+            findings.extend(pin_standing_findings(repo, &loaded, &refs).await?);
+        }
+        CheckDepth::ErrorsOnly => {}
+    }
 
     let mut seen = HashSet::with_capacity(ids.len());
     let mut repeated = HashSet::new();
@@ -622,18 +669,23 @@ async fn gather(repo: &Repo, sources: Sources, staged: bool) -> Result<Vec<Findi
         }
         let place = id_ref(&id);
         if pins_held_elsewhere(repo, &id).await? {
-            let state = if deleted {
-                "the staged change deletes"
-            } else {
-                "this checkout deletes"
-            };
-            findings.push(Finding::new(
-                Level::Warning,
-                place,
-                format!(
-                    "{state} entry {id}; its pin refs are kept because another branch or worktree still names them; commit the deletion, or undo it with `git restore --staged --worktree {rel}`"
-                ),
-            ));
+            match depth {
+                CheckDepth::Full => {
+                    let state = if deleted {
+                        "the staged change deletes"
+                    } else {
+                        "this checkout deletes"
+                    };
+                    findings.push(Finding::new(
+                        Level::Warning,
+                        place,
+                        format!(
+                            "{state} entry {id}; its pin refs are kept because another branch or worktree still names them; commit the deletion, or undo it with `git restore --staged --worktree {rel}`"
+                        ),
+                    ));
+                }
+                CheckDepth::ErrorsOnly => {}
+            }
         } else if deleted {
             findings.push(Finding::new(
                 Level::Error,

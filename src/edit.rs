@@ -1,6 +1,6 @@
 use camino::Utf8PathBuf;
 
-use crate::check::{EntryContext, Level, entry_findings};
+use crate::check::{CheckDepth, EntryContext, Level, entry_findings};
 use crate::config::Config;
 use crate::deps::{cycle_problems, cycle_through};
 use crate::entry::{CommitSha, EntryId, IdSet, Location};
@@ -225,7 +225,7 @@ async fn adopt_locked(repo: &Repo, id: &str) -> Result<Adopted, Error> {
         ids: &ids,
         ignore_seal: true,
     };
-    let findings = entry_findings(repo, &entry, id, &context).await?;
+    let findings = entry_findings(repo, &entry, id, &context, CheckDepth::Full).await?;
     let tracked = tracked_version(repo, &repo.entry_rel(id)).await?;
     let vocabulary = added_tag_problems(
         config.tags.as_ref(),

@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::{Args, Parser, Subcommand};
 
-use crate::check::{Finding, Level, check_backlog};
+use crate::check::{Finding, Level, check_backlog, check_errors};
 use crate::config::Config;
 use crate::conflict::{self, Refusal};
 use crate::deps::blocks;
@@ -1071,11 +1071,7 @@ async fn run_hook_post() -> Result<ExitCode, Error> {
             if handle.block_on(warn_if_too_old(dir, "the backlog check")) {
                 return Ok(Vec::new());
             }
-            let findings = handle.block_on(check_backlog(dir, false));
-            Ok(findings
-                .into_iter()
-                .filter(|f| f.level == Level::Error)
-                .collect())
+            Ok(handle.block_on(check_errors(dir)))
         })
     })
     .await
