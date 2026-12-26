@@ -155,7 +155,7 @@ fn no_backlog_inside_a_repository_names_the_directory_and_the_fix() {
             stderr(&out),
             format!(
                 "error: no backlog found from {} (looked for backlog/.config.toml or .backlog.toml upward)\n  help: run backlog init in the repository root\n",
-                dir.path().display()
+                dir.path().canonicalize().expect("canonical").display()
             ),
             "{args:?}"
         );
@@ -171,7 +171,7 @@ fn no_backlog_outside_a_repository_says_so() {
         stderr(&out),
         format!(
             "error: no backlog found from {} (looked for backlog/.config.toml or .backlog.toml upward; not inside a git repository)\n  help: run backlog init in the repository root\n",
-            dir.path().display()
+            dir.path().canonicalize().expect("canonical").display()
         )
     );
 }

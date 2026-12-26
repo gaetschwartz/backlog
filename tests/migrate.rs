@@ -690,7 +690,7 @@ fn migrate_without_a_backlog_names_what_it_looked_for() {
         String::from_utf8_lossy(&out.stderr),
         format!(
             "error: no backlog found from {} (looked for backlog/.config.toml or .backlog.toml upward)\n  help: run backlog init in the repository root\n",
-            dir.path().display()
+            dir.path().canonicalize().expect("canonical").display()
         )
     );
 }
@@ -705,7 +705,7 @@ fn migrate_outside_a_repository_without_a_backlog_says_so() {
         String::from_utf8_lossy(&out.stderr),
         format!(
             "error: no backlog found from {} (looked for backlog/.config.toml or .backlog.toml upward; not inside a git repository)\n  help: run backlog init in the repository root\n",
-            dir.path().display()
+            dir.path().canonicalize().expect("canonical").display()
         )
     );
 }
