@@ -18,4 +18,4 @@ Done:
 - Tests (`cargo nextest run`): guard, hooks, init, self, install script, entry/seal, schema, config, migrate, legacy fixtures,
   locate scratch repos, CLI round trips.
 
-Remaining: nothing planned. Release workflow and Windows/macOS/musl builds are untested (no runner, no cross toolchain).
+Remaining: nothing planned.

@@ -12,9 +12,17 @@ explicit migration). It needs `git` at run time and nothing else.
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/gaetschwartz/backlog/develop/install.sh | sh
+cargo binstall --git https://github.com/gaetschwartz/backlog backlog
 backlog init            # inside a git repository
 ```
+
+Without Rust:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/gaetschwartz/backlog/develop/install.sh | sh
+```
+
+Keep the `--git` option: the crate called `backlog` on crates.io is a different project.
 
 `install.sh` downloads the binary for your platform from the latest GitHub release, verifies it against the release's
 `SHA256SUMS`, and installs it to `~/.local/bin` (no root, no sudo). See "Installation" for the options.
@@ -460,6 +468,19 @@ file in `sha256sum` format (`<hash>  <file>`):
 
 To verify by hand: `sha256sum -c --ignore-missing SHA256SUMS`.
 
+### cargo binstall
+
+```sh
+cargo binstall --git https://github.com/gaetschwartz/backlog backlog
+cargo binstall --git https://github.com/gaetschwartz/backlog --force \
+  --pkg-url '{ repo }/releases/download/edge/{ name }-{ target }{ archive-suffix }' backlog
+```
+
+The first command installs the released binary of the version in `Cargo.toml` on `develop`. The second installs the build
+of the newest commit, which carries the same version number until the next release; `--force` replaces an installed binary
+of that version. [`cargo binstall`](https://github.com/cargo-bins/cargo-binstall) downloads over HTTPS and does not read
+`SHA256SUMS`; `install.sh` and `backlog self update` do.
+
 ### install.sh
 
 ```sh
@@ -812,11 +833,16 @@ Other targets are built by the release workflow only; they could not be built on
 `cargo nextest run --locked` on Linux and macOS, and a Windows build (`cargo build --all-targets`). Actions are pinned to
 their major tags and the build is cached with `Swatinem/rust-cache`.
 
-`.github/workflows/release.yml` runs on a `v*` tag. It first checks that the tag equals the version in `Cargo.toml`
-(through `cargo metadata`), then builds `--release` (fat LTO, stripped, `panic = abort`) for the seven targets above,
-names each `backlog-<triple>[.exe]`, smoke-tests it with `--version` where the runner can execute it, writes
-`SHA256SUMS`, and attaches everything to a GitHub release with `softprops/action-gh-release` (a tag with a `-` in it is
-marked a prerelease). To release: bump the version in `Cargo.toml`, commit, `git tag vX.Y.Z`, push the tag.
+After those jobs pass on a push to `develop`, `ci.yml` calls `.github/workflows/release.yml`. It builds `--release` (fat
+LTO, stripped, `panic = abort`) for the seven targets above, names each `backlog-<triple>[.exe]`, smoke-tests it with
+`--version` where the runner can execute it, writes `SHA256SUMS`, and publishes the files:
+
+- as the release `vX.Y.Z` of the version in `Cargo.toml`, when that release does not exist yet (a version with a `-` in it
+  is marked a prerelease);
+- as the prerelease `edge`, whose files every push replaces with the build of the newest commit.
+
+To release: bump the version in `Cargo.toml` and push to `develop`; no tag is pushed by hand. When several pushes queue
+up, only the newest one is built.
 
 **Cross-building: chosen, because.** Every target is built natively on a runner of its own architecture, and the musl
 targets with `musl-tools` (`musl-gcc`) on that same runner: `x86_64` on `ubuntu-22.04` and `ubuntu-latest`, `aarch64` on
@@ -834,5 +860,9 @@ and owns the release workflow (`dist generate` rewrites `release.yml`). This too
 binaries named `backlog-<triple>`, one `SHA256SUMS`, an `install.sh` we control, and a `self update` that selects an asset
 by that name and verifies that file. Fitting `dist` to it would mean either changing the contract (archives to unpack in
 `install.sh` and in `self update`, a different checksum file name) or switching off its archives, installers and
-workflow generation and keeping a custom job anyway. A 100-line workflow we fully own is smaller than the configuration
+workflow generation and keeping a custom job anyway. A short workflow we fully own is smaller than the configuration
 that would bend `dist` to this shape. Revisit if the tool needs package-manager publishing (Homebrew, npm, MSI).
+
+## Licence
+
+MIT or Apache-2.0, at your option: [LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE).

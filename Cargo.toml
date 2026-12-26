@@ -8,6 +8,12 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/gaetschwartz/backlog"
 readme = "README.md"
 
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-suffix }"
+pkg-fmt = "bin"
+# another crate owns this name on crates.io, and quick-install looks binaries up by name
+disabled-strategies = ["quick-install"]
+
 [lib]
 name = "backlog"
 path = "src/lib.rs"
