@@ -52,10 +52,27 @@ fn strip_root(roots: &[String], path: &str) -> Option<String> {
     })
 }
 
+/// Strips the root from an absolute path that reaches the repository through a symlink.
+fn strip_linked_root(roots: &[String], path: &str) -> Option<String> {
+    let ancestors: Vec<&Utf8Path> = Utf8Path::new(path).ancestors().collect();
+    ancestors.into_iter().rev().find_map(|ancestor| {
+        let canonical = lexical(dir::canonicalize(ancestor).ok()?.as_str());
+        if !roots.iter().any(|root| same_prefix(&canonical, root)) {
+            return None;
+        }
+        let rest = path.get(ancestor.as_str().len()..)?;
+        Some(rest.trim_start_matches('/').to_owned())
+    })
+}
+
+fn relative_to_root(roots: &[String], path: &str) -> Option<String> {
+    strip_root(roots, path).or_else(|| strip_linked_root(roots, path))
+}
+
 fn unrooted(roots: &[String], text: &str) -> Option<String> {
     let slashed = lexical(text);
     if is_rooted(&slashed) {
-        strip_root(roots, &slashed)
+        relative_to_root(roots, &slashed)
     } else {
         Some(slashed)
     }
@@ -120,7 +137,7 @@ impl PathBase {
     fn candidates(&self, path: &str) -> Vec<String> {
         let slashed = path.replace(BACKSLASH, "/");
         if is_rooted(&slashed) {
-            return strip_root(&self.roots, &lexical(&slashed))
+            return relative_to_root(&self.roots, &lexical(&slashed))
                 .into_iter()
                 .collect();
         }

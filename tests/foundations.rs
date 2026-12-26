@@ -359,6 +359,26 @@ fn locations_are_normalised_and_the_rewrite_is_reported() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn an_absolute_path_through_a_symlink_to_the_repository_is_accepted() {
+    let dir = repo();
+    let elsewhere = tempfile::tempdir().expect("tempdir");
+    let link = elsewhere.path().join("link");
+    std::os::unix::fs::symlink(dir.path(), &link).expect("symlink");
+    let spec = format!("{}:2", link.join("src/a.rs").display());
+    let out = run(
+        dir.path(),
+        &["create", "--tags", "ingest", "--priority", "2", "n", &spec],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let id = stdout(&out).trim().to_owned();
+    assert_eq!(
+        stderr(&out),
+        format!("location: src/a.rs:2\nrecorded {}\n", line(&id, 2, "n"))
+    );
+}
+
 #[test]
 fn absolute_and_cwd_relative_paths_are_accepted() {
     let dir = repo();
