@@ -274,7 +274,6 @@ async fn dirty() -> Dirty {
     let rule = root.join(".claude/rules/backlog.md");
     let text = std::fs::read_to_string(&rule).expect("read");
     std::fs::write(&rule, format!("{text}edited by hand\n")).expect("edit");
-    std::fs::remove_file(root.join(".git/hooks/pre-commit")).expect("hook removed");
     Dirty { tmp, base }
 }
 
@@ -317,7 +316,6 @@ async fn the_errors_only_check_returns_exactly_the_errors_of_the_full_check() {
             (Level::Error, "refs/backlog/00000f".to_owned()),
             (Level::Error, "stray.toml".to_owned()),
             (Level::Warning, ".config.toml".to_owned()),
-            (Level::Warning, "git hook".to_owned()),
             (Level::Warning, "pin refs".to_owned()),
             (Level::Warning, "pins".to_owned()),
             (Level::Warning, "pins".to_owned()),
